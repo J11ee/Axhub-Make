@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { PRD_GIT_API } from '../common/prdGit.ts';
 
 import { createProjectCommunicationStore } from './projectCore/index.ts';
 
@@ -144,7 +145,7 @@ export async function handleSourceBackedExports(
   url: URL,
   handlers: SourceBackedExportHandlers,
 ): Promise<boolean> {
-  if (pathname !== '/api/export-index-bundle' && pathname !== '/api/axure-export-code' && pathname !== '/api/export-html' && pathname !== '/api/export-make') {
+  if (pathname !== PRD_GIT_API && pathname !== '/api/export-index-bundle' && pathname !== '/api/axure-export-code' && pathname !== '/api/export-html' && pathname !== '/api/export-make') {
     return false;
   }
   const context = handlers.resolveProjectContext(req, res, options, 'explicit-required');
@@ -397,6 +398,38 @@ export async function handleSourceBackedExports(
       sendJson(res, { error: error?.message || 'Export Make failed' }, { status: 500 });
       return true;
     }
+  }
+
+  if (pathname === PRD_GIT_API) {
+    const relativeDir = sourceFile ? path.relative(context.project.root, path.dirname(sourceFile)).split(path.sep).join('/') : '';
+    const match = /^src\/prototypes\/([^/]+)$/u.exec(relativeDir);
+    const enabled = process.env.AXHUB_MAKE_PRD_GIT === '1' && Boolean(match);
+    if (url.searchParams.get('action') === 'availability') {
+      sendJson(res, { enabled });
+      return true;
+    }
+    if (!enabled || !match || !sourceFile) {
+      sendJson(res, { error: '当前原型未开启 PRD 版本记录' }, { status: 404 });
+      return true;
+    }
+    const prototypeId = match[1];
+    const reviewId = resolvePrototypeIdForReviewSubmit({ resource, targetPath, sourceFile });
+    const { handlePrdGit } = await import('./managementApi.prdGit.ts');
+    await handlePrdGit(req, res, url, {
+      projectRoot: context.project.root, sourceFile, prototypeId, targetPath: 'prototypes/' + prototypeId,
+      pages: resource?.pages,
+      attachment: handlers.buildAttachmentContentDisposition,
+      exportOptions: {
+        projectRoot: context.project.root, sourceFile, group: 'prototypes', entryName: prototypeId,
+        displayName: String(resource?.title || resource?.name || prototypeId),
+        includePageDirectories: true,
+        mediaRoot: handlers.getDeclaredResourceWriteDir?.(context, 'media') || undefined,
+        reviewSubmit: reviewId ? createReviewSubmitInjectionOptions({
+          projectRoot: context.project.root, projectId: context.project.id, prototypeId: reviewId, makeOrigin: options.origin,
+        }) : undefined,
+      },
+    });
+    return true;
   }
 
   if (pathname === '/api/export-html' && (req.method === 'GET' || req.method === 'POST')) {

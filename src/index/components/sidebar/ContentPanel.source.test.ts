@@ -1041,6 +1041,24 @@ describe('ContentPanel prototype menu capabilities source', () => {
     expect(itemActionsSource).toContain('发布当前版本原型');
     expect(itemActionsSource).toContain('发布实时原型');
   });
+
+  it('places copy prototype action below publishing and above delete', () => {
+    const source = readContentPanelSource();
+    const itemActionsSource = source.slice(
+      source.indexOf('const renderItemActions ='),
+      source.indexOf('const renderFolderActions ='),
+    );
+
+    const publishIndex = itemActionsSource.indexOf('{isPrototypeItem && onOpenLocalPublishDialog ? (');
+    const duplicateIndex = itemActionsSource.indexOf('{canDuplicateItem ? (');
+    const deleteIndex = itemActionsSource.indexOf('{canDeleteItem ? (');
+
+    expect(publishIndex).toBeGreaterThan(-1);
+    expect(duplicateIndex).toBeGreaterThan(-1);
+    expect(deleteIndex).toBeGreaterThan(-1);
+    expect(publishIndex).toBeLessThan(duplicateIndex);
+    expect(duplicateIndex).toBeLessThan(deleteIndex);
+  });
 });
 
 describe('ContentPanel prototype menu path source', () => {

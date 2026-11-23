@@ -81,6 +81,8 @@ import PrototypeVersionPopover from '../PrototypeVersionPopover';
 import ResponsiveSidebarTriggerButton from '../sidebar/ResponsiveSidebarTriggerButton';
 import { useSmoothedAnnotationSaveStatus } from './useSmoothedAnnotationSaveStatus';
 import DocumentManagementDialog from './DocumentManagementDialog';
+import PrdGitDialog, { getPrdGitAvailable, type PrdGitMode } from './PrdGitDialog';
+import { buildIndexDeepLinkUrl } from '../../app/index-page/resourceDeepLink';
 import type { PagePrdManagementProps } from './PagePrdManagement';
 
 const QUICK_EDIT_ANNOTATION_SAVE_STATUS_LABELS = {
@@ -455,6 +457,37 @@ export default function PresentationToolbar({
     onToggleCanvasVoice,
 }: PresentationToolbarProps) {
     const [documentManagementOpen, setDocumentManagementOpen] = React.useState(false);
+    const [prdGitAvailability, setPrdGitAvailability] = React.useState<{ key: string; enabled: boolean }>();
+    const [prdGitDialog, setPrdGitDialog] = React.useState<{ key: string; mode: PrdGitMode }>();
+    const prdGitKey = activeProjectId && currentPublishResourcePath
+        ? JSON.stringify([activeProjectId, currentPublishResourcePath]) : '';
+    React.useEffect(() => {
+        if (!activeProjectId || !prdGitKey) return;
+        let active = true;
+        void getPrdGitAvailable(activeProjectId, currentPublishResourcePath).then((enabled) => {
+            if (active) setPrdGitAvailability({ key: prdGitKey, enabled });
+        });
+        return () => { active = false; };
+    }, [activeProjectId, currentPublishResourcePath, prdGitKey]);
+    const prdGitAfterMenuClose = React.useRef<boolean | null>(null);
+    const prdGitIdentity = React.useRef(prdGitKey);
+    prdGitIdentity.current = prdGitKey;
+    const openPrdGitExport = async (includeSource: boolean) => {
+        const enabled = prdGitAvailability?.key === prdGitKey ? prdGitAvailability.enabled
+            : activeProjectId && await getPrdGitAvailable(activeProjectId, currentPublishResourcePath);
+        if (enabled) {
+            if (prdGitIdentity.current === prdGitKey) setPrdGitDialog({ key: prdGitKey, mode: { kind: 'export', includeSource } });
+            return;
+        }
+        if (prdGitIdentity.current === prdGitKey) handleExportHtml(includeSource ? { includeSource: true } : undefined);
+    };
+    const selectHtmlExport = (includeSource: boolean) => {
+        if (!prdGitKey || (prdGitAvailability?.key === prdGitKey && !prdGitAvailability.enabled)) {
+            handleExportHtml(includeSource ? { includeSource: true } : undefined);
+            return;
+        }
+        prdGitAfterMenuClose.current = includeSource;
+    };
     const canOpenGenericFigmaExport = exportAvailability?.canOpenGenericFigmaExport ?? Boolean(selectedItem);
     const canOpenDataSource = hasExplicitLocalPath(selectedDataTable);
     const figmaDomDisabledReason = exportAvailability?.figmaDomDisabledReason
@@ -1641,7 +1674,13 @@ export default function PresentationToolbar({
                     <ChevronDown className="ax-presentation-toolbar-chevron h-3.5 w-3.5" />
                 </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56 text-sm">
+            <DropdownMenuContent align="end" className="w-56 text-sm" onCloseAutoFocus={(event) => {
+                const pending = prdGitAfterMenuClose.current;
+                if (pending === null) return;
+                prdGitAfterMenuClose.current = null;
+                if (prdGitAvailability?.key === prdGitKey && prdGitAvailability.enabled) event.preventDefault();
+                void openPrdGitExport(pending);
+            }}>
                 <DropdownMenuLabel className="px-2 py-1 text-[11px] font-normal text-muted-foreground">
                     Figma
                 </DropdownMenuLabel>
@@ -1700,13 +1739,13 @@ export default function PresentationToolbar({
                             HTML
                         </DropdownMenuLabel>
                         <DropdownMenuItem
-                            onClick={() => handleExportHtml()}
+                            onSelect={() => selectHtmlExport(false)}
                             className="gap-2 h-7 text-sm"
                         >
                             <Download className="h-3.5 w-3.5" /> 导出 HTML
                         </DropdownMenuItem>
                         <DropdownMenuItem
-                            onClick={() => handleExportHtml({ includeSource: true })}
+                            onSelect={() => selectHtmlExport(true)}
                             className="gap-2 h-7 text-sm"
                         >
                             <Download className="h-3.5 w-3.5" /> 导出 HTML（含源码）
@@ -1823,6 +1862,10 @@ export default function PresentationToolbar({
                 <div className="flex items-center gap-1 [&>*]:self-center text-[12px]">
                     {actionButtons}
                     {pagePrdManagement && isPreviewContent && !prototypeAnnotationSessionActive && !isQuickEditActive ? documentManagementControl : null}
+                    {prdGitKey && prdGitAvailability?.key === prdGitKey && prdGitAvailability.enabled && isPreviewContent && !prototypeAnnotationSessionActive && !isQuickEditActive ? (
+                        <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
+                            onClick={() => setPrdGitDialog({ key: prdGitKey, mode: { kind: 'history' } })}>版本记录</Button>
+                    ) : null}
                 </div>
             </div>
 
@@ -1871,6 +1914,14 @@ export default function PresentationToolbar({
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
+            {activeProjectId && selectedItem && prdGitDialog?.key === prdGitKey ? (
+                <PrdGitDialog key={prdGitKey} projectId={activeProjectId} targetPath={currentPublishResourcePath}
+                    pages={selectedItem.pages}
+                    pageHref={(pageId) => buildIndexDeepLinkUrl({
+                        projectId: activeProjectId, resourceType: 'prototype', resourceId: selectedItem.resourceId || selectedItem.name, pageId,
+                    })}
+                    mode={prdGitDialog.mode} onClose={() => setPrdGitDialog(undefined)} />
+            ) : null}
             <DocumentManagementDialog
                 open={documentManagementOpen}
                 onOpenChange={setDocumentManagementOpen}

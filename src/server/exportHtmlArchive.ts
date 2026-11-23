@@ -18,7 +18,9 @@ import { buildOnDemand } from './onDemandBuild.ts';
 import { isPathInside } from './projectCore/index.ts';
 import { createPrototypePagePrdStore } from './prototypePagePrds.ts';
 import { getPrototypeFaviconLink, getPrototypeTabTitle } from './prototypeTabMetadata.ts';
-import { preprocessAnnotationSourceMarkdown } from '../../client/vite-plugins/annotationSourceMarkdown.ts';
+import { preprocessAnnotationSourceMarkdown, resolveAnnotationMarkdownImagePlaceholders } from '../../client/vite-plugins/annotationSourceMarkdown.ts';
+import { PRD_GIT_DIR, type PrdGitLedger, type PrdGitPage } from '../common/prdGit.ts';
+import { prdGitOfflineCss, renderPrdGitHistory, renderPrdGitStandaloneDocuments } from './prdGitOffline.ts';
 import type { PagePrdRecords } from '../common/pagePrdRecords.ts';
 
 /* ------------------------------------------------------------------ */
@@ -201,6 +203,7 @@ function generateOfflineHtml(options: {
   cssText?: string;
   cssPath?: string;
   sourceReferenceScript?: string;
+  prdGitFallback?: boolean;
 }): string {
   const cssBlock = options.cssText?.trim()
     ? `\n  <style>\n${options.cssText}\n  </style>`
@@ -253,6 +256,7 @@ function generateOfflineHtml(options: {
 
   <div id="root"></div>
 
+  ${options.prdGitFallback ? '<a data-prd-git-fallback href="./changes.html" style="position:fixed;right:12px;bottom:12px;z-index:2147483646;padding:8px;background:white;color:#17497b;border:1px solid #ccd4dd;border-radius:5px">版本记录</a>' : ''}
   ${options.sourceReferenceScript ? `<script>${options.sourceReferenceScript}</script>\n` : ''}
   <script src="${options.reactPath}"></script>
   <script src="${options.reactDomPath}"></script>
@@ -329,6 +333,7 @@ export interface ExportHtmlOptions {
   group: string;
   includeSource?: boolean;
   includePageDirectories?: boolean;
+  prdGit?: { ledger: PrdGitLedger; records: PagePrdRecords; targetPath: string; pages?: PrdGitPage[] };
   mediaRoot?: string;
   reviewSubmit?: ExportHtmlReviewSubmitOptions;
 }
@@ -450,6 +455,7 @@ function listFilesRecursive(rootDir: string, baseDir = rootDir): string[] {
 
 const SOURCE_EXCLUDED_DIR_NAMES = new Set([
   '.spec',
+  PRD_GIT_DIR,
 ]);
 
 const SOURCE_EXCLUDED_FILE_NAMES = new Set([
@@ -467,23 +473,36 @@ function shouldExcludeSourceFile(relativePath: string): boolean {
   return SOURCE_EXCLUDED_FILE_NAMES.has(fileName) || /\.spec(?:\.|$)/iu.test(fileName);
 }
 
-function collectSourceStaticFiles(projectRoot: string, sourceFile: string): ExportHtmlStaticFile[] {
+function collectSourceStaticFiles(projectRoot: string, sourceFile: string, prdGit?: ExportHtmlOptions['prdGit']): ExportHtmlStaticFile[] {
   const resolvedProjectRoot = path.resolve(projectRoot);
   const sourceDir = path.dirname(path.resolve(sourceFile));
   if (!isPathInside(resolvedProjectRoot, sourceDir)) {
     throw new Error('源码目录不在项目根目录内，无法导出源码');
   }
 
-  const sourceFiles = listFilesRecursive(sourceDir)
+  const snapshotFiles = new Map<string, string>();
+  for (const record of Object.values(prdGit?.records ?? {})) {
+    const absolute = path.resolve(projectRoot, record.path);
+    if (isPathInside(sourceDir, absolute)) snapshotFiles.set(path.relative(sourceDir, absolute), record.content);
+  }
+  const sourceFiles = [...new Set([...listFilesRecursive(sourceDir), ...snapshotFiles.keys()])]
     .filter((relativePath) => !shouldExcludeSourceFile(relativePath))
     .map((relativePath) => {
       const normalizedPath = relativePath.split(path.sep).join('/');
       return toStaticFile(
         `source/${normalizedPath}`,
         getContentType(normalizedPath),
-        fs.readFileSync(path.join(sourceDir, relativePath)),
+        snapshotFiles.get(relativePath) ?? fs.readFileSync(path.join(sourceDir, relativePath)),
       );
     });
+  if (prdGit) {
+    const { ledger } = prdGit;
+    sourceFiles.push(toStaticFile(
+      'source/' + PRD_GIT_DIR + '/' + ledger.prototypeId + '/git.json',
+      'application/json; charset=utf-8',
+      JSON.stringify(ledger, null, 2) + '\n',
+    ));
+  }
   const entryPath = path.relative(sourceDir, path.resolve(sourceFile)).split(path.sep).join('/');
   const manifest = {
     version: 1,
@@ -555,7 +574,10 @@ export async function buildExportHtmlStaticFiles(options: ExportHtmlOptions): Pr
 
   const prototypeDir = path.dirname(sourceFile);
   const relativeDir = path.relative(projectRoot, prototypeDir).split(path.sep).join('/');
-  const directories = options.includePageDirectories && group === 'prototypes' && /^src\/prototypes\/[^/]+$/u.test(relativeDir)
+  const { prdGit } = options;
+  const directories = prdGit
+    ? { targetPath: prdGit.targetPath, records: readExportPagePrds(projectRoot, prototypeDir, relativeDir, prdGit.records) }
+    : options.includePageDirectories && group === 'prototypes' && /^src\/prototypes\/[^/]+$/u.test(relativeDir)
     ? { targetPath: relativeDir.slice(4), records: readExportPagePrds(projectRoot, prototypeDir, relativeDir) }
     : undefined;
   const buildResult = directories
@@ -572,7 +594,11 @@ export async function buildExportHtmlStaticFiles(options: ExportHtmlOptions): Pr
   const shouldExternalizeCss = Buffer.byteLength(cssText, 'utf8') > INLINE_HTML_CSS_MAX_BYTES;
   const shouldInjectAnnotationSourceReference = options.includeSource === true
     && buildResult.metadata?.usesAnnotationRuntime === true;
+  const hasPrdReader = buildResult.metadata?.usesAnnotationRuntime === true;
+  const history = prdGit ? renderPrdGitHistory(prdGit.ledger.releases, prdGit.pages, prdGit.records, hasPrdReader) : undefined;
   const runtimeGlobalScript = [
+    history ? 'window.__AXHUB_PRD_GIT__='
+      + JSON.stringify({ history, css: prdGitOfflineCss }).replace(/</gu, '\\u003c') + ';' : '',
     options.reviewSubmit ? createReviewSubmitScript(options.reviewSubmit) : '',
     shouldInjectAnnotationSourceReference
       ? 'window.__AXHUB_ANNOTATION_SOURCE_REFERENCE__={root:"source",manifest:"source/manifest.json"};'
@@ -589,6 +615,7 @@ export async function buildExportHtmlStaticFiles(options: ExportHtmlOptions): Pr
     cssText: shouldExternalizeCss ? '' : cssText,
     cssPath: shouldExternalizeCss ? './index.css' : undefined,
     sourceReferenceScript: runtimeGlobalScript || undefined,
+    prdGitFallback: Boolean(history),
   });
 
   const files: ExportHtmlStaticFile[] = [
@@ -602,6 +629,16 @@ export async function buildExportHtmlStaticFiles(options: ExportHtmlOptions): Pr
     files.push(toStaticFile('index.css', 'text/css; charset=utf-8', cssText));
   }
   files.push(...extractedCss.files);
+  if (history && prdGit) {
+    const standaloneDocuments = renderPrdGitStandaloneDocuments(prdGit.ledger.releases, prdGit.pages, prdGit.records, hasPrdReader);
+    const page = '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+      + '<title>版本记录</title><style>' + prdGitOfflineCss + '</style><main data-prd-git-panel style="max-width:800px;margin:1rem auto;padding:1rem">'
+      + '<a href="./index.html">返回原型</a>' + standaloneDocuments + '<h1 id="prd-git-history">版本记录</h1>' + history + '</main></html>';
+    files.push(toStaticFile('changes.html', 'text/html; charset=utf-8', page));
+    if (!options.includeSource) {
+      files.push(toStaticFile('prd-git.json', 'application/json; charset=utf-8', JSON.stringify(prdGit.ledger.releases, null, 2) + '\n'));
+    }
+  }
 
   const mediaDir = resolveMediaExportDir(projectRoot, options.mediaRoot);
   for (const relativePath of listFilesRecursive(mediaDir)) {
@@ -609,15 +646,26 @@ export async function buildExportHtmlStaticFiles(options: ExportHtmlOptions): Pr
     files.push(toStaticFile(`media/${normalizedPath}`, getContentType(normalizedPath), fs.readFileSync(path.join(mediaDir, relativePath))));
   }
   if (options.includeSource === true) {
-    files.push(...collectSourceStaticFiles(projectRoot, sourceFile));
+    files.push(...collectSourceStaticFiles(projectRoot, sourceFile, prdGit));
   }
 
   return files;
 }
 
-function readExportPagePrds(projectRoot: string, prototypeDir: string, relativeDir: string): PagePrdRecords {
-  const records = createPrototypePagePrdStore(projectRoot, prototypeDir).list();
+function readExportPagePrds(projectRoot: string, prototypeDir: string, relativeDir: string, snapshot?: PagePrdRecords): PagePrdRecords {
   const prefix = `${relativeDir}/`;
+  if (snapshot) {
+    const records = structuredClone(snapshot);
+    for (const record of Object.values(records)) {
+      if (record.path.startsWith(prefix)) {
+        record.content = resolveAnnotationMarkdownImagePlaceholders(record.content, {
+          projectRoot, prototypeDir, watchFiles: new Set(),
+        });
+      }
+    }
+    return records;
+  }
+  const records = createPrototypePagePrdStore(projectRoot, prototypeDir).list();
   const nodes = Object.entries(records).flatMap(([id, { path: file, missing }]) => (
     !missing && file.startsWith(prefix)
       ? [{ id, type: 'markdown', markdownPath: file.slice(prefix.length) }]

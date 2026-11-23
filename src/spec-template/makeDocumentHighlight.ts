@@ -1,6 +1,6 @@
 import { Highlight as BaseHighlight } from '@tiptap/extension-highlight';
 import { DEFAULT_MARKDOWN_HIGHLIGHT, markdownHighlightTag } from '../common/markdown/markdownHighlight';
-import { normalizeMarkdownTextColor } from './markdownTextColor';
+import { normalizeMarkdownTextColor, normalizePastedMarkdownColor } from './markdownTextColor';
 
 const presetColors: Record<string, string> = {
     gray: '#f8f8f7',
@@ -33,7 +33,10 @@ export const Highlight = BaseHighlight.extend({
         return {
             color: {
                 default: null,
-                parseHTML: (element: HTMLElement) => editorColor(baseColor?.parseHTML?.(element)),
+                parseHTML: (element: HTMLElement) => {
+                    const color = baseColor?.parseHTML?.(element);
+                    return editorColor(normalizePastedMarkdownColor(color) ?? color);
+                },
                 renderHTML: (attributes: { color?: string | null }) => {
                     const color = storedColor(attributes.color) ?? DEFAULT_MARKDOWN_HIGHLIGHT;
                     return { 'data-color': color, style: `background-color: ${color}; color: inherit` };

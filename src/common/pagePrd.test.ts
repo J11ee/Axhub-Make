@@ -15,7 +15,8 @@ describe('page PRD projection', () => {
         const legacy = '- ==淡黄色==\n  - ==**子项**==';
         const colored = '<mark data-color="#dcfce7" style="background-color: #dcfce7; color: inherit">绿色</mark>';
         const code = '`==代码==`\n\n```text\n==代码块==\n```';
-        const content = [legacy, colored, code, '\\==原文=='].join('\n\n');
+        const ordered = '9. Parent\n   - Child\n10. Next parent\n    - Next child';
+        const content = [legacy, colored, code, '\\==原文==', ordered].join('\n\n');
         const record = { path: 'src/prototypes/demo/docs/board.md', content };
         const { nodes, fullMarkdown } = buildPagePrdDirectory({ ...scope, pages: segments }, { board: record }, []);
         const document = nodes[1].children?.find(({ id }) => id === pagePrdId('board'));
@@ -24,6 +25,7 @@ describe('page PRD projection', () => {
         expect(document?.markdown).toContain(colored);
         expect(document?.markdown).toContain(code);
         expect(document?.markdown).toContain('\\==原文==');
+        expect(document?.markdown).toContain(ordered);
         expect(fullMarkdown).toContain(content);
     });
 

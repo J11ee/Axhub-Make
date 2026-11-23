@@ -13,13 +13,21 @@ export function normalizeMarkdownTextColor(value: unknown): string | null {
     return color;
 }
 
+export function normalizePastedMarkdownColor(value: unknown): string | null {
+    if (typeof value !== 'string') return null;
+    const rgb = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/iu.exec(value.trim());
+    if (!rgb) return normalizeMarkdownTextColor(value);
+    const channels = rgb.slice(1).map(Number);
+    return channels.every((channel) => channel <= 255)
+        ? `#${channels.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`
+        : null;
+}
+
 function parseColorFromElement(element: HTMLElement): string | null {
     const dataColor = normalizeMarkdownTextColor(element.getAttribute('data-axhub-text-color'));
     if (dataColor) return dataColor;
 
-    const style = element.getAttribute('style') || '';
-    const match = /(?:^|;)\s*color\s*:\s*(#[\da-f]{3}(?:[\da-f]{3})?)\s*(?:;|$)/iu.exec(style);
-    return normalizeMarkdownTextColor(match?.[1]);
+    return normalizePastedMarkdownColor(element.style.color);
 }
 
 function addMarkToTextNodes(

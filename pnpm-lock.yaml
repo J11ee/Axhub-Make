@@ -116,6 +116,9 @@ importers:
       archiver:
         specifier: ^7.0.1
         version: 7.0.1
+      marked:
+        specifier: 15.0.12
+        version: 15.0.12
       assistant-stream:
         specifier: 0.3.16
         version: 0.3.16

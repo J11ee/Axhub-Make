@@ -5,7 +5,7 @@
 - 状态：已实施表格、文字颜色及高光颜色修复
 - 首次可追溯的专项调研：2026-11-13
 - 首次实施：2026-11-16
-- 最近更新：2026-11-19
+- 最近更新：2026-11-20
 
 ## 原始需求和原生行为
 
@@ -27,6 +27,7 @@
 - `src/spec-template/richMarkdownEditorRoundTrip.test.ts`
 - `src/spec-template/makeDocumentTableKit.ts`
 - `src/spec-template/makeDocumentHighlight.ts`
+- `src/spec-template/makeDocumentStarterKit.ts`
 - `src/spec-template/markdownTextColor.ts`
 - `src/spec-template/makeRichMarkdownEditorVitePlugin.ts`
 - `src/spec-template/makeRichMarkdownEditorDependencies.d.ts`
@@ -35,6 +36,7 @@
 - `tsconfig.node.json`
 - `src/common/markdown/markdownHighlight.ts`
 - `src/common/markdown/ReadOnlyMarkdown.tsx`
+- `src/common/markdown/documentTypography.ts`
 - `src/common/pagePrd.ts`
 - `src/common/pagePrd.test.ts`
 - `src/server/__tests__/onDemandBuild.test.ts`
@@ -79,3 +81,17 @@ Antigravity 的历史调研记录了表格与文字颜色需求及可行性结�
 ### 2026-11-19 侧边栏富文本编辑工具栏紧凑规整优化
 
 通过 `legacy-editing-boundary.test.ts` 新增断言覆盖 `compactToolbar` 传参、Spacer 屏蔽、独立分隔符移除及纯图标紧凑样式规则，`src/spec-template` 目录下共 8 个测试文件（71 项单元测试）全数通过。Vite 生产构建成功通过，`dist/admin/spec-template.html` 正常生成。未提交。
+
+### 2026-11-20 列表排版与保存
+
+截图对应的审批流管理正文使用了合法的无序列表。Markdown 的空行让阅读器为列表项生成段落，父项因此沿用了正文段落的底部留白。共用文档排版现在为嵌套列表设定较小的父子间距和固定缩进，为同级条目保留更明显的分隔。工作台和带需求目录的离线 HTML 继续使用同一个阅读适配器和样式源。
+
+沿用文档专用 Vite 模块解析扩展 StarterKit，在文档编辑器注册列表序列化与粘贴处理。子项及后续段落的缩进跟随父项标记宽度，编号采用标准数字 Markdown。保留旧缩进的编辑读取能力，补齐有序项内后续块的行内解析。粘贴外部结构化列表时保留列表边界和支持的标记，项目符号及间距应用系统样式。未批量重写正文或改动保存接口。已有离线包需重新导出。
+
+94 项定向测试、管理端生产构建、服务端及修改模块的类型检查通过。无头 Chromium 在 360 像素预览中测得直属子项间距 2 像素、顶层同级间距 8 像素，长子项换行和高光正常。对页面 PRD 和普通文档使用隔离响应，验证结构化富文本粘贴、Tab 降级、保存请求、只读回显与重开。用审批流管理实际原型生成临时离线 HTML，阻断网络时验证侧栏列表间距和高光，并切换整篇阅读核对间距。汇总投影通过自动化测试确认保留嵌套 Markdown 缩进。原项目正文未写入。未提交。
+
+上游升级时检查 StarterKit 的列表注册、列表子项序列化和 Markdown 对有序项后续块的解析。回退时撤销文档专用 StarterKit 接入、相关颜色解析和共用列表样式，再重新构建。已写出的标准 Markdown 可继续读取。
+
+同日补充处理正文紧邻无序列表时的留白。共用样式在正文与列表的交界处使用半个字高的间距，工作台、编辑器与导出阅读同步生效。DCOP 的 22 个页面 PRD 绑定中，20 份有正文，1 份为空、1 份仅有占位标题。核对有正文的列表项顺序和嵌套深度，在公文交换「我收到的」、模板管理、审批流管理三份 PRD 中清理 10 处连续列表项之间的空行。修复前后的列表树一致，服务接口读回与磁盘一致。本次正文修改只涉及这三份文档的空行，可按原位置恢复。
+
+使用 53817 生产服务，在 360 像素宽浏览器中核对「审批流配置」「审批流管理」的真实正文。编辑与只读模式中的正文和列表交界均为 8 像素，直属子列表顶部间距为 2 像素。94 项定向测试和生产构建通过，离线导出构建测试同步核对了两侧的间距规则。

@@ -2707,22 +2707,6 @@ export default function ContentPanel({
                         重命名
                     </DropdownMenuItem>
                 ) : null}
-                {canDuplicateItem ? (
-                    <DropdownMenuItem onSelect={() => {
-                        if (!isPrototypeItem) {
-                            handleDuplicateItem(item);
-                            return;
-                        }
-                        // Let the modal menu release its focus and pointer lock before opening the dialog.
-                        duplicateAfterMenuClose.current = {
-                            rowId: itemNodeId,
-                            item: { ...item, displayName: resolveItemTitle('prototypes', item, node?.title) },
-                        };
-                    }}>
-                        <Copy className="mr-2 h-4 w-4" />
-                        {isPrototypeItem ? '复制原型' : '创建副本'}
-                    </DropdownMenuItem>
-                ) : null}
                 {showLocalPathActions ? (
                     <DropdownMenuItem onClick={() => handleCopyItemPath(
                         isPrototypeItem && node?.title ? { ...item, displayName: node.title } : item,
@@ -2784,6 +2768,22 @@ export default function ContentPanel({
                             </DropdownMenuItem>
                         </DropdownMenuSubContent>
                     </DropdownMenuSub>
+                ) : null}
+                {canDuplicateItem ? (
+                    <DropdownMenuItem onSelect={() => {
+                        if (!isPrototypeItem) {
+                            handleDuplicateItem(item);
+                            return;
+                        }
+                        // Let the modal menu release its focus and pointer lock before opening the dialog.
+                        duplicateAfterMenuClose.current = {
+                            rowId: itemNodeId,
+                            item: { ...item, displayName: resolveItemTitle('prototypes', item, node?.title) },
+                        };
+                    }}>
+                        <Copy className="mr-2 h-4 w-4" />
+                        {isPrototypeItem ? '复制原型' : '创建副本'}
+                    </DropdownMenuItem>
                 ) : null}
                 {canDeleteItem ? (
                     <>
@@ -3095,7 +3095,7 @@ export default function ContentPanel({
             ) : hasPrototypePages ? (
                 <button
                     type="button"
-                    className="shrink-0 rounded p-0.5 hover:bg-muted"
+                    className="pointer-events-auto shrink-0 rounded p-0.5 hover:bg-muted"
                     aria-label={prototypeTreeCollapsed ? '展开原型' : '折叠原型'}
                     aria-expanded={!prototypeTreeCollapsed}
                     onClick={(event) => {
@@ -3140,18 +3140,22 @@ export default function ContentPanel({
             }
 
             const isPrototypeActive = !isFolder && dataTab === 'prototypes' && isSelected;
+            const itemTitleClassName = isPrototypeActive
+                ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                : undefined;
 
             return (
                 <div key={node.id} className="relative">
                         <SidebarRow
                             title={title}
+                            titleClassName={itemTitleClassName}
                             icon={iconElement}
                             suffix={suffixElement}
                             actions={actionsElement}
                             onContextMenu={item && dataTab === 'prototypes' && !isEditingThisRow
                                 ? (event) => openRowContextMenu(event, node.id)
                                 : undefined}
-                            selected={selectedNodeId ? selectedNodeId === node.id : (isFolderSelected || isSelected)} // selected={isFolderSelected || isSelected}
+                            selected={selectedNodeId ? selectedNodeId === node.id : (selectedPageKey ? false : (isFolderSelected || isSelected))} // selected={isFolderSelected || isSelected}
                             selectedVariant={isPrototypeActive ? 'accent-soft' : 'filled'}
                         editable={isEditingThisRow}
                         editingValue={isEditingThisFolder ? editingFolderTitle : editingItemTitle}

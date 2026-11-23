@@ -7,6 +7,7 @@ const documentEditorImport = `tiptap-editor?${editorModuleQuery}`;
 const featureDirectory = path.dirname(fileURLToPath(import.meta.url));
 const documentTableKitPath = path.join(featureDirectory, 'makeDocumentTableKit.ts');
 const documentHighlightPath = path.join(featureDirectory, 'makeDocumentHighlight.ts');
+const documentStarterKitPath = path.join(featureDirectory, 'makeDocumentStarterKit.ts');
 
 function withoutQuery(id: string): string {
     return id.split('?', 1)[0].replace(/\\/gu, '/');
@@ -42,6 +43,7 @@ export function makeRichMarkdownEditorVitePlugin(): Plugin {
             if (vendorEditorEntry && normalizedImporter === vendorEditorEntry && isDocumentEditorImporter) {
                 if (source === '@tiptap/extension-table') return documentTableKitPath;
                 if (source === '@tiptap/extension-highlight') return documentHighlightPath;
+                if (source === '@tiptap/starter-kit') return documentStarterKitPath;
                 return null;
             }
 

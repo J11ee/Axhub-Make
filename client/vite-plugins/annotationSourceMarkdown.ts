@@ -179,7 +179,7 @@ function resolveAnnotationImageAssetPath(
   return null;
 }
 
-function resolveAnnotationMarkdownImagePlaceholders(
+export function resolveAnnotationMarkdownImagePlaceholders(
   markdown: string,
   options: {
     projectRoot: string;

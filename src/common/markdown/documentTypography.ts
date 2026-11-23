@@ -28,20 +28,27 @@ export function documentTypography(scope: string): string {
   ${scope} :is(h1, h2, h3, h4):first-child,
   ${scope} .ProseMirror-widget + :is(h1, h2, h3, h4) { margin-top: 0; }
   ${scope} p { font: inherit; color: inherit; margin: 0 0 1em; }
-  ${scope} p:not(:first-child):not(:is(li, td, th, blockquote) p) { margin-top: 20px; }
+  ${scope} p:not(:first-child):not(:is(li, td, th, blockquote) p, ul + p) { margin-top: 20px; }
   ${scope} :is(ul, ol) { margin: 1.5em 0; padding: 0 0 0 1.5em; }
   ${scope} :is(ul, ol):first-child { margin-top: 0; }
   ${scope} :is(ul, ol):last-child { margin-bottom: 0; }
   ${scope} :is(ul, ol) :is(ul, ol) { margin-block: 0; }
+  ${scope} p:has(+ ul) { margin-block-end: 0; }
+  ${scope} p + ul { margin-block-start: .5em; }
+  ${scope} ul:has(+ p) { margin-block-end: .5em; }
   ${scope} ul:not([data-type="taskList"]) { list-style: disc; }
   ${scope} ul:not([data-type="taskList"]) ul { list-style: circle; }
   ${scope} ul:not([data-type="taskList"]) ul ul { list-style: square; }
   ${scope} ol { list-style: decimal; }
   ${scope} ol ol { list-style: lower-alpha; }
   ${scope} ol ol ol { list-style: lower-roman; }
-  ${scope} li, ${scope} li + li { margin: 0; color: inherit; line-height: inherit; }
+  ${scope} :is(ul, ol) > li { margin: 0; color: inherit; line-height: inherit; }
+  ${scope} :is(ul, ol) > li + li { margin-block-start: .5em; }
+  ${scope} li > :is(ul, ol) { margin-block: 0; padding-block-start: .125em; }
+  ${scope} li > :is(ul, ol) > li + li { margin-block-start: .375em; }
   ${scope} li::marker { font: inherit; color: inherit; }
-  ${scope} :is(li, td, th) > p:only-child { margin: 0; }
+  ${scope} li > p, ${scope} :is(td, th) > p:only-child { margin: 0; }
+  ${scope} li > p + p { margin-block-start: .25em; }
   ${scope} blockquote {
     margin: 1.5em 0;
     padding: .375em 0 .375em .75em;

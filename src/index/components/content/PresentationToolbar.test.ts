@@ -131,7 +131,10 @@ describe('PresentationToolbar cloud publishing source', () => {
   it('offers separate HTML export actions with and without source files', () => {
     const source = readToolbarSource();
 
-    expect(source).toContain('handleExportHtml({ includeSource: true })');
+    expect(source).toContain('onSelect={() => selectHtmlExport(false)}');
+    expect(source).toContain('onSelect={() => selectHtmlExport(true)}');
+    expect(source).toContain('handleExportHtml(includeSource ? { includeSource: true } : undefined)');
+    expect(source).toContain('void openPrdGitExport(pending)');
     expect(source).toContain('导出 HTML（含源码）');
   });
 

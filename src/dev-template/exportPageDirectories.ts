@@ -1,4 +1,4 @@
-import { buildPagePrdDirectory, type PagePrdRecords } from '../common/pagePrd';
+import { buildPagePrdDirectory, pagePrdId, type PagePrdRecords } from '../common/pagePrd';
 import {
   buildPrototypePageSegments,
   normalizePrototypePageTree,
@@ -8,6 +8,7 @@ import {
 import type { AnnotationDocumentDirectoryNode } from '../index/types';
 import { createFileIcon, createFolderIcon, createPagePrdReaderAdapter } from './pagePrdReader';
 import { createPagePrdLayout } from './pagePrdLayout';
+import { createExportPrdGit } from './exportPrdGit';
 
 type ExportDirectoryNode =
   | { type: 'route'; id: string; title: string; route: string }
@@ -137,6 +138,17 @@ export function installExportPageDirectories(targetPath: string, records: PagePr
     directoryLabel: '需求目录',
   });
   const layout = createPagePrdLayout(reader.openCurrent);
+  const openPrd = (pageId: string) => reader.open(pagePrdId(pageId), false, true);
+  const prdGit = createExportPrdGit(navigate, openPrd);
+
+  function openLinkedPrd(): void {
+    const hash = new URLSearchParams(window.location.hash.slice(1));
+    const pageId = hash.get('page');
+    if (hash.get('prd') === '1' && pageId && openPrd(pageId)) {
+      hash.delete('prd');
+      window.history.replaceState(null, '', '#' + hash.toString());
+    }
+  }
 
   function onPageDirectoryClick(event: Event): void {
     const target = event.target;
@@ -191,6 +203,7 @@ export function installExportPageDirectories(targetPath: string, records: PagePr
       layout.sync(shadow);
       configurePageButtons(shadow, getCurrentPageId(), records);
       restoreFolderChoices(shadow);
+      prdGit?.sync(shadow, PANEL, pageIdFromNode);
     }
   });
 
@@ -211,6 +224,7 @@ export function installExportPageDirectories(targetPath: string, records: PagePr
         attributeFilter: ['data-axhub-annotation-comment-target-id', 'data-reader-mode'],
       });
       layout.sync(shadow);
+      prdGit?.sync(shadow, PANEL, pageIdFromNode);
     }
     const mountedSource = annotationWindow.__AXHUB_ANNOTATION_SOURCE_DOCUMENT__;
     const runtime = annotationWindow.__AXHUB_ANNOTATION_RUNTIME__;
@@ -233,6 +247,7 @@ export function installExportPageDirectories(targetPath: string, records: PagePr
       projectedSource = annotationWindow.__AXHUB_ANNOTATION_SOURCE_DOCUMENT__;
       projectedRoute = activeRoute;
       reader.update(entries);
+      openLinkedPrd();
     }).catch((error: unknown) => {
       console.error('[Axhub] 导出目录初始化失败', error);
     }).finally(() => {
@@ -251,5 +266,6 @@ export function installExportPageDirectories(targetPath: string, records: PagePr
   window.addEventListener('hashchange', () => {
     if (shadow) configurePageButtons(shadow, getCurrentPageId(), records);
     reader.refresh();
+    openLinkedPrd();
   });
 }

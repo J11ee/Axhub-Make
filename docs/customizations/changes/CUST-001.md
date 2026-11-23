@@ -4,7 +4,7 @@
 - 类型：修改原生实现
 - 状态：已实现
 - 首次可追溯的需求：2026-11-12
-- 最近更新：2026-11-17
+- 最近更新：2026-11-20
 
 ## 原始需求和原生行为
 
@@ -18,11 +18,14 @@
 
 2026-11-17 优化原型树分组（空页面）辨识度：原型内部多级页面的分组文件夹在 14px 纯灰线框下易与未激活页面混淆。改为折叠显示蓝色半透明微填充 `Folder`（`fill-blue-500/20 text-blue-600 dark:fill-blue-500/30 dark:text-blue-400`），展开显示对应微填充 `FolderOpen`（`fill-blue-500/25 text-blue-600`），与页面纯灰线框 `File` 及激活翡翠绿 `File` 形成三层视觉区隔。
 
+2026-11-20 原型文件打开状态常驻绿字：打开原型文件下的任意页面时，该原型文件同样被认定为处于打开状态（`isPrototypeOpen = !isFolder && dataTab === 'prototypes' && isSelected`）。通过为原型行传递 `titleClassName="text-emerald-600 dark:text-emerald-400 font-medium"` 实现文本常驻为绿色，与当前打开页面的文字风格保持一致。侧栏进行文件夹展开折叠、单选页面行等交互时持续保持绿字；且当页面树中存在选中页面行时原型行不显示浅蓝底，避免父子背景重叠。
+
 ## 关联路径
 
 - `src/index/components/sidebar/ContentPanel.tsx`
 - `src/index/components/sidebar/ContentPanel.interactions.test.ts`
 - `src/index/components/sidebar/ContentPanel.source.test.ts`
+- `src/index/components/sidebar/ContentPanel.prototypeCollapse.test.ts`
 
 ## 历史证据
 
@@ -37,3 +40,5 @@ Antigravity 的评估与实施记录保留了复用组件、三击重命名、�
 2026-11-16 的 `ContentPanel.source.test.ts` 与 `ContentPanel.interactions.test.ts` 共 82 项源码断言通过。浏览器内单双三击时序、键盘焦点、层级移动落盘和跨页签表现尚待实测。当前树节点处理 Tab 时会调用 `preventDefault`，即使没有可缩进的相邻文件夹，也需要验收能否按预期移出焦点。
 
 2026-11-17 执行 `vitest` 验证 `ContentPanel.source.test.ts`（76 项）与 `ContentPanel.interactions.test.ts`（6 项）全部通过，分组文件夹蓝色微填充与开合图标联动断言通过；执行 `scripts/check-customizations.mjs` 核验通过。
+
+2026-11-20 执行 `vitest` 验证 `src/index/components/sidebar`（150 项）全部通过，包含原型文件在任意子页面打开及折叠时的常驻绿字断言；执行 `scripts/check-customizations.mjs` 检查通过；生产构建通过。

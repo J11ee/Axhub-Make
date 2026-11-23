@@ -199,6 +199,7 @@ describe('buildOnDemand', () => {
       '![asset](/media/dashboard.png)',
       '==旧高光==',
       '<mark data-color="#dcfce7" style="background-color: #dcfce7; color: inherit">绿色高光</mark>',
+      '9. Parent\n   - Child\n10. Next parent\n    - Next child',
     ].join('\n\n'));
 
     const options = { projectRoot: root, sourceFile: entry, entryName: 'home', displayName: 'Home', group: 'prototypes' };
@@ -210,6 +211,10 @@ describe('buildOnDemand', () => {
     expect(getScript(exported)).toContain('data-axhub-page-prd-typography');
     expect(getScript(exported)).toContain('system-ui, "Microsoft YaHei", sans-serif');
     expect(getScript(exported)).toContain('font: 400 16px/1.6');
+    expect(getScript(exported)).toContain('li > :is(ul, ol) { margin-block: 0; padding-block-start: .125em; }');
+    expect(getScript(exported)).toContain('p + ul { margin-block-start: .5em; }');
+    expect(getScript(exported)).toContain('ul:has(+ p) { margin-block-end: .5em; }');
+    expect(getScript(exported)).toContain('10. Next parent\n    - Next child');
     expect(getScript(exported)).toContain('margin-top: 20px');
     expect(getScript(exported)).toContain('padding-inline:');
     expect(getScript(exported)).not.toContain('fonts.googleapis.com');

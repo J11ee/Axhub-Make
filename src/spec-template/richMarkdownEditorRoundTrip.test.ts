@@ -1,6 +1,6 @@
 import { Editor } from '@tiptap/core';
 import { Markdown } from '@tiptap/markdown';
-import { StarterKit } from '@tiptap/starter-kit';
+import { StarterKit } from './makeDocumentStarterKit';
 import { describe, expect, it } from 'vitest';
 import { MakeDocumentTableKit } from './makeDocumentTableKit';
 import { Highlight } from './makeDocumentHighlight';
@@ -137,6 +137,43 @@ describe('PRD Markdown color extensions', () => {
             attrs: { color: null },
         });
 
+        editor.destroy();
+    });
+});
+
+describe('PRD Markdown lists', () => {
+    const mixedList = [
+        '9. Parent',
+        '',
+        '   Second **paragraph**',
+        '   - Child',
+        '     - Grandchild',
+        '10. Next parent',
+        '    - [Next child](https://example.com)',
+    ].join('\n');
+
+    it('preserves mixed nesting, multi-digit numbering and additional paragraphs after save', () => {
+        const editor = createEditor(mixedList, 'markdown');
+        expect(editor.getMarkdown()).toBe(mixedList);
+        const [first, second] = editor.getJSON().content[0].content;
+        expect(first.content.map((node: { type: string }) => node.type))
+            .toEqual(['paragraph', 'paragraph', 'bulletList']);
+        expect(first.content[1].content[1].marks).toContainEqual({ type: 'bold' });
+        expect(first.content[2].content[0].content[1].type).toBe('bulletList');
+        expect(second.content[1].content[0].content[0].content[0].marks[0].type).toBe('link');
+        const reopened = createEditor(editor.getMarkdown(), 'markdown');
+        expect(reopened.getJSON()).toEqual(editor.getJSON());
+        reopened.destroy();
+        editor.destroy();
+    });
+
+    it.each([
+        ['1. Parent\n  - Child', '1. Parent\n   - Child'],
+        ['a. Parent\n   - Child\nb. Parent 2', '1. Parent\n   - Child\n2. Parent 2'],
+        ['- Parent\n\n  - Child\n\n- Parent 2', '- Parent\n  - Child\n- Parent 2'],
+    ])('normalizes %j to %j', (source, expected) => {
+        const editor = createEditor(source, 'markdown');
+        expect(editor.getMarkdown()).toBe(expected);
         editor.destroy();
     });
 });
