@@ -54,6 +54,7 @@ import { handleLocalPublishingPublicRoute, isPublicPublishedRequest } from './lo
 import type { CommandExecutor } from './managementApi.cloudPublishing.ts';
 import type { GitWorkspaceCommandExecutor } from './managementApi.git.ts';
 import { releaseListeningProcessesOnPort } from './portOccupancy.ts';
+import { startPrdGitDraftCleanup } from './prdGitDraftCleanup.ts';
 import {
   isRuntimeDevModuleRequest,
   isRuntimeOnlyRoute,
@@ -752,11 +753,20 @@ export async function startMakeServer(options: StartMakeServerOptions): Promise<
     console.log(`Axhub Make network URL: http://${lanHost}:${actualPort}`);
   }
 
+  const cleanupRegistry = createProjectRegistry(
+    options.registryPath ? { registryPath: options.registryPath } : { homeDir: serverInfoHomeDir },
+  );
+  const stopPrdGitDraftCleanup = startPrdGitDraftCleanup(() => [
+    startupProjectRoot,
+    ...cleanupRegistry.listProjects().map(({ root }) => root),
+  ]);
+
   return {
     port: actualPort,
     host,
     origin,
     close: async () => {
+      stopPrdGitDraftCleanup();
       closeManagedOpenCodeServers();
       const middlewareToClose = viteMiddleware
         || (viteMiddlewarePromise ? await viteMiddlewarePromise.catch(() => null) : null);

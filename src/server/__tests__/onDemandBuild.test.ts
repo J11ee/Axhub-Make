@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -190,9 +191,10 @@ describe('buildOnDemand', () => {
 
   it('embeds the offline directory runtime and stored PRD in HTML exports', async () => {
     const root = createTempProject();
+    writeFakeAnnotationRuntimePackage(root);
     const prototypeDir = path.join(root, 'src', 'prototypes', 'home');
     const entry = path.join(prototypeDir, 'index.tsx');
-    writeFile(entry, 'export default function Home() { return "Home"; }');
+    writeFile(entry, 'import { AnnotationViewer } from "@axhub/annotation"; export default AnnotationViewer;');
     writeJson(path.join(prototypeDir, '.page-prds.json'), { dashboard: 'src/prototypes/home/docs/dashboard.md' });
     writeFile(path.join(prototypeDir, 'docs/dashboard.md'), [
       '# Saved dashboard requirements',
@@ -206,7 +208,10 @@ describe('buildOnDemand', () => {
     const exported = await buildExportHtmlStaticFiles({ ...options, includePageDirectories: true });
     const normal = await buildExportHtmlStaticFiles(options);
     const getScript = (files: typeof exported) => files.find((file) => file.path === 'index.js')?.body.toString();
+    const getHtml = (files: typeof exported) => files.find((file) => file.path === 'index.html')?.body.toString();
 
+    expect(getHtml(exported)).toContain('<div data-axhub-export-canvas><div id="root"></div></div>');
+    expect(getHtml(normal)).not.toContain('data-axhub-export-canvas');
     expect(getScript(exported)).toContain('axhub:prototype-route-info');
     expect(getScript(exported)).toContain('data-axhub-page-prd-typography');
     expect(getScript(exported)).toContain('system-ui, "Microsoft YaHei", sans-serif');
@@ -224,6 +229,58 @@ describe('buildOnDemand', () => {
     expect(getScript(exported)).toContain('background-color: #dcfce7; color: inherit');
     expect(getScript(normal)).not.toContain('Saved dashboard requirements');
     expect(getScript(normal)).not.toContain('data-axhub-page-prd-typography');
+  });
+
+  it('exports a local reader and emits routes from the older Make router in a standalone page', async () => {
+    const root = createTempProject();
+    const prototypeDir = path.join(root, 'src/prototypes/home');
+    const entry = path.join(prototypeDir, 'index.tsx');
+    writeFile(entry, `import { notify } from '../../common/useHashPage';
+      export default function Entry() { notify(); return null; }`);
+    const router = path.join(root, 'src/common/useHashPage.ts');
+    const legacy = `
+function notifyHostPrototypeRouteInfo(
+    pages: Array<{ id: string; title: string }>, defaultPageId: string, activePageId: string, pageTree: Array<{ id: string }>,
+) {
+    if (
+        pages.length === 0
+        || typeof window === 'undefined'
+        || window.parent === window
+    ) {
+        return;
+    }
+    window.parent.postMessage({
+        type: 'AXHUB_PROTOTYPE_ROUTE_INFO', pages, pageTree, defaultPageId, activePageId,
+    }, '*');
+}
+export function notify() { notifyHostPrototypeRouteInfo([{ id: 'dashboard', title: 'Dashboard' }], 'dashboard', 'dashboard', [{ id: 'dashboard' }]); }`.replace(/\n/gu, '\r\n');
+    writeFile(router, legacy);
+    const annotationAsset = 'assets/axhub-annotation.global.js';
+    const reader = 'window.AxhubAnnotation = {};';
+    writeFile(path.join(root, 'node_modules/@axhub/annotation/dist/browser/axhub-annotation.global.js'), reader);
+
+    const files = await buildExportHtmlStaticFiles({ projectRoot: root, sourceFile: entry, entryName: 'home',
+      displayName: 'Home', group: 'prototypes', includePageDirectories: true });
+    const read = (file: string) => files.find((item) => item.path === file)?.body.toString();
+    expect(read(annotationAsset)).toBe(reader);
+    expect(read('index.html')).toContain(`src="./${annotationAsset}"`);
+    expect(read('index.html')).toContain('<div data-axhub-export-canvas>');
+
+    const events: Array<{ type: string; detail: unknown }> = [];
+    const window = {
+      get parent() { return this; }, addEventListener() {}, setTimeout() {},
+      dispatchEvent(event: typeof events[number]) { events.push(event); },
+    };
+    const context = { window, document: { body: {}, documentElement: {}, querySelector: () => null, createElement: () => ({}) },
+      MutationObserver: class { observe() {} },
+      ResizeObserver: class {},
+      CustomEvent: class { constructor(readonly type: string, options: { detail: unknown }) { this.detail = options.detail; } readonly detail: unknown; },
+    };
+    runInNewContext(`${read('index.js')}\nUserComponent();`, context);
+    expect(events).toMatchObject([{ type: 'axhub:prototype-route-info', detail: {
+      pages: [{ id: 'dashboard', title: 'Dashboard' }], pageTree: [{ id: 'dashboard' }], defaultPageId: 'dashboard',
+    } }]);
+    expect(fs.readFileSync(router, 'utf8')).toBe(legacy);
   });
 
   it('loads Vite build when package resolution points at a CJS entry with dynamic exports', async () => {

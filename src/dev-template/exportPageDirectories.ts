@@ -1,3 +1,4 @@
+import { FREE_PRD_PREFIX } from '../common/prdGit';
 import { buildPagePrdDirectory, pagePrdId, type PagePrdRecords } from '../common/pagePrd';
 import {
   buildPrototypePageSegments,
@@ -18,11 +19,24 @@ type ExportDirectoryNode =
 
 type RouteInfo = { pages: PrototypePageItem[]; pageTree?: unknown; defaultPageId: string };
 type DirectorySource = {
+  data?: { pageId?: string };
   directory?: { nodes: ExportDirectoryNode[] };
   documents?: { nodes: AnnotationDocumentDirectoryNode[] };
 };
 type Runtime = { replaceSource(source: DirectorySource): Promise<void> | void };
 type DirectoryWindow = Window & {
+  AxhubAnnotation?: {
+    createAnnotationViewer(config: {
+      source: DirectorySource;
+      options: {
+        emptyWhenNoData: boolean;
+        getCurrentPageId(): string;
+        onDirectoryRoute(node: { id: string }): void;
+        onTargetRoute(context: { pageId: string }): void;
+      };
+    }): { start(): Promise<void> };
+  };
+  __AXHUB_EXPORT_ANNOTATION_SOURCE__?: DirectorySource;
   __AXHUB_ANNOTATION_SOURCE_DOCUMENT__?: DirectorySource;
   __AXHUB_ANNOTATION_RUNTIME__?: Runtime;
 };
@@ -121,6 +135,7 @@ export function installExportPageDirectories(targetPath: string, records: PagePr
   let baseSource: DirectorySource | undefined;
   let projectedRoute: RouteInfo | undefined;
   let sourceInFlight = false;
+  let fallbackStarted = false;
   let shadow: ShadowRoot | undefined;
   const folderChoices = new Map<string, boolean>();
   const restoringFolders = new WeakSet<HTMLButtonElement>();
@@ -138,7 +153,7 @@ export function installExportPageDirectories(targetPath: string, records: PagePr
     directoryLabel: '需求目录',
   });
   const layout = createPagePrdLayout(reader.openCurrent);
-  const openPrd = (pageId: string) => reader.open(pagePrdId(pageId), false, true);
+  const openPrd = (pageId: string) => reader.open(pageId.startsWith(FREE_PRD_PREFIX) ? pageId.slice(FREE_PRD_PREFIX.length) : pagePrdId(pageId), false, true);
   const prdGit = createExportPrdGit(navigate, openPrd);
 
   function openLinkedPrd(): void {
@@ -228,6 +243,20 @@ export function installExportPageDirectories(targetPath: string, records: PagePr
     }
     const mountedSource = annotationWindow.__AXHUB_ANNOTATION_SOURCE_DOCUMENT__;
     const runtime = annotationWindow.__AXHUB_ANNOTATION_RUNTIME__;
+    const annotation = annotationWindow.AxhubAnnotation;
+    if (!runtime && !fallbackStarted && annotation) {
+      fallbackStarted = true;
+      const source = annotationWindow.__AXHUB_EXPORT_ANNOTATION_SOURCE__;
+      void Promise.resolve().then(() => annotation.createAnnotationViewer({
+        source: { ...source, data: { ...source?.data, pageId: getCurrentPageId() } },
+        options: {
+          emptyWhenNoData: true,
+          getCurrentPageId,
+          onDirectoryRoute: ({ id }) => navigate(pageIdFromNode(id) || id),
+          onTargetRoute: ({ pageId }) => navigate(pageId),
+        },
+      }).start()).then(sync).catch((error: unknown) => console.error('[Axhub] 离线阅读器初始化失败', error));
+    }
     if (!runtime || !mountedSource || sourceInFlight) return;
     if (mountedSource === projectedSource && activeRoute === projectedRoute) return;
     if (mountedSource !== projectedSource) baseSource = mountedSource;

@@ -12,8 +12,9 @@ interface PagePrdReaderOptions {
   getMakeOrigin(): string;
   directoryLabel?: string;
   workbench?: boolean;
-  onSaved?(): void;
-  onEditClosed?(): void;
+  onReaderSync?(): void;
+  onSaved?(entry: PagePrdReaderEntry): Promise<void>;
+  onEditClosed?(): Promise<void>;
 }
 
 interface AnnotationRuntimeController {
@@ -42,6 +43,7 @@ interface ActiveEdit {
   returnPath: string;
   readerMode: DirectoryReaderMode;
   dirty?: boolean;
+  saved?: Promise<void>;
 }
 
 const ANNOTATION_HOST_SELECTOR = '#__axhub_annotation_host__';
@@ -173,6 +175,7 @@ function createActionIcon(paths: string): SVGSVGElement {
 
 export function createFolderIcon(expanded: boolean): SVGSVGElement {
   const svg = createIcon(expanded ? FOLDER_OPEN_ICON : FOLDER_ICON);
+  svg.dataset.expanded = String(expanded);
   svg.style.color = '#2563eb';
   svg.style.fill = expanded ? 'rgba(59, 130, 246, 0.25)' : 'rgba(59, 130, 246, 0.2)';
   svg.style.stroke = 'currentColor';
@@ -444,7 +447,7 @@ export function createPagePrdReaderAdapter(options: PagePrdReaderOptions) {
       if (!surface.hasAttribute(ORIGINAL_SURFACE_HIDDEN_ATTRIBUTE)) {
         surface.setAttribute(ORIGINAL_SURFACE_HIDDEN_ATTRIBUTE, String(surface.hidden));
       }
-      surface.hidden = true;
+      if (!surface.hidden) surface.hidden = true;
     }
     if (edit.iframe.parentElement !== body) body.append(edit.iframe);
     const header = shadowRoot.querySelector<HTMLElement>(READER_HEADER_SELECTOR);
@@ -534,7 +537,7 @@ export function createPagePrdReaderAdapter(options: PagePrdReaderOptions) {
     const navigation = pendingNavigation;
     const closeReader = pendingReaderClose;
     activeEdit = null;
-    options.onEditClosed?.();
+    void options.onEditClosed?.();
     pendingNavigation = null;
     pendingReaderClose = false;
     reopeningEditedArticle = false;
@@ -557,6 +560,22 @@ export function createPagePrdReaderAdapter(options: PagePrdReaderOptions) {
     scheduleSync();
   }
 
+  async function revealSavedArticle(edit: ActiveEdit): Promise<void> {
+    await edit.saved;
+    if (activeEdit !== edit) return;
+    activeEdit = null;
+    // Keep the editor visible until the reader has the saved source, without adopting it again.
+    edit.iframe.removeAttribute(EDIT_FRAME_ATTRIBUTE);
+    try {
+      await options.onEditClosed?.();
+    } finally {
+      edit.iframe.remove();
+      const body = getReaderBody();
+      if (body) restoreBodyStyle(body);
+      sync();
+    }
+  }
+
   function matchesEditMessage(event: MessageEvent, data: Record<string, unknown>): boolean {
     const edit = activeEdit;
     if (!edit || event.source !== edit.iframe.contentWindow || event.origin !== edit.origin) return false;
@@ -576,8 +595,10 @@ export function createPagePrdReaderAdapter(options: PagePrdReaderOptions) {
       return;
     }
     if (!matchesEditMessage(event, data)) return;
+    const edit = activeEdit!;
     if (data.type === 'AXHUB_EMBEDDED_DOCUMENT_SAVED') {
-      options.onSaved?.();
+      const saved = options.onSaved?.(edit.entry);
+      if (!isOrdinaryEntry(edit.entry)) edit.saved = saved;
       return;
     }
     if (data.type === 'AXHUB_EMBEDDED_DOCUMENT_CLOSE_CANCELLED') {
@@ -586,7 +607,10 @@ export function createPagePrdReaderAdapter(options: PagePrdReaderOptions) {
       pendingEditId = null;
       requestedOpen = null;
     }
-    if (data.type === 'AXHUB_EMBEDDED_DOCUMENT_CLOSED') finishEdit();
+    if (data.type === 'AXHUB_EMBEDDED_DOCUMENT_CLOSED') {
+      if (edit.saved) void revealSavedArticle(edit);
+      else finishEdit();
+    }
   }
 
   function handleBeforeUnload(event: BeforeUnloadEvent): void {
@@ -696,16 +720,16 @@ export function createPagePrdReaderAdapter(options: PagePrdReaderOptions) {
         nativeIcon.style.height = '14px';
         nativeIcon.style.flex = '0 0 14px';
         nativeIcon.setAttribute('aria-hidden', 'true');
-        nativeIcon.innerHTML = '';
+        if (nativeIcon.hasChildNodes()) nativeIcon.innerHTML = '';
       }
 
       const existingIcon = button.querySelector<SVGSVGElement>(`[${NODE_VISUAL_ATTRIBUTE}]`);
       if (existingIcon) {
         if (isFolder) {
-          existingIcon.style.color = '#2563eb';
-          const targetPath = isExpanded ? FOLDER_OPEN_ICON : FOLDER_ICON;
-          if (existingIcon.innerHTML !== targetPath) {
-            existingIcon.innerHTML = targetPath;
+          // SVG markup is reserialized by the browser, so compare the state instead of innerHTML.
+          if (existingIcon.dataset.expanded !== String(isExpanded)) {
+            existingIcon.dataset.expanded = String(isExpanded);
+            existingIcon.innerHTML = isExpanded ? FOLDER_OPEN_ICON : FOLDER_ICON;
             existingIcon.style.fill = isExpanded ? 'rgba(59, 130, 246, 0.25)' : 'rgba(59, 130, 246, 0.2)';
           }
         }
@@ -784,6 +808,7 @@ export function createPagePrdReaderAdapter(options: PagePrdReaderOptions) {
     connectShadowRoot();
     if (!shadowRoot) return;
 
+    options.onReaderSync?.();
     if (entries.size) layout?.sync(shadowRoot);
     adoptExistingEdit();
     configurePageNodes();

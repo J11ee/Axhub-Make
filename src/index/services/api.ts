@@ -205,6 +205,7 @@ export interface GitWorkspaceStatusResponse {
     message?: string;
     projectId?: string;
     projectRoot?: string;
+    gitScopePath?: string;
     currentBranch?: string;
     currentCommit?: GitWorkspaceCommitSummary | null;
     recentCommits?: GitWorkspaceCommitSummary[];

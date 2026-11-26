@@ -1,9 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { PRD_GIT_DIR } from '../common/prdGit.ts';
+import { execGit } from './managementApi.git.ts';
+import { enableAnnotationForCompletedPrototype } from './managementApi.prototypeAnnotation.ts';
 import { isResolvedProjectPathSafe } from './managementApi.projectRegistry.ts';
 import { createPrototypePagePrdStore, relocateMarkdownLinks } from './prototypePagePrds.ts';
 import { isPathInside, readPrototypeSidebarTitle, type ProjectMetadata } from './projectCore/index.ts';
+import { getProjectExportsDir } from './projectCore/paths.ts';
 
 type MetadataStore = {
   getMetadata: () => ProjectMetadata;
@@ -11,9 +15,31 @@ type MetadataStore = {
 };
 
 const portablePath = (value: string) => value.split(path.sep).join('/');
+const versionDirectories = new Set(['.git', '.git-versions', PRD_GIT_DIR]);
+
+async function hasGitHistory(projectRoot: string, prototypeDir: string): Promise<boolean> {
+  try {
+    const { stdout } = await execGit([
+      '--literal-pathspecs', 'log', '--all', '-1', '--format=%H', '--',
+      portablePath(path.relative(projectRoot, prototypeDir)),
+    ], projectRoot);
+    return Boolean(stdout.trim());
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/not a git repository/iu.test(message)) return false;
+    if (/spawn git ENOENT|failed with ENOENT/iu.test(message)) {
+      for (let dir = projectRoot; ; dir = path.dirname(dir)) {
+        if (fs.existsSync(path.join(dir, '.git'))) break;
+        if (dir === path.dirname(dir)) return false;
+      }
+      throw new Error('当前项目有 Git 记录，请恢复 Git 后再复制原型。', { cause: error });
+    }
+    throw new Error('无法核对副本的 Git 历史，请重试。', { cause: error });
+  }
+}
 
 export async function duplicatePrototype(projectRoot: string, prototypesDir: string, store: MetadataStore, sourceId: string) {
-  const metadata = store.getMetadata();
+  let metadata = store.getMetadata();
   const source = metadata.resources.prototypes.find((entry) => entry.id === sourceId || entry.name === sourceId);
   const sourceDir = path.join(prototypesDir, sourceId);
   if (!source || !isResolvedProjectPathSafe(projectRoot, sourceDir) || !fs.lstatSync(sourceDir, { throwIfNoEntry: false })?.isDirectory()) {
@@ -23,31 +49,37 @@ export async function duplicatePrototype(projectRoot: string, prototypesDir: str
   const missing = records.find(([, record]) => record.missing);
   if (missing) throw new Error(`需求文件不存在：${missing[1].path}`);
 
-  const usedIds = new Set(metadata.resources.prototypes.flatMap((entry) => [entry.id.toLowerCase(), entry.name.toLowerCase()]));
-  const usedTitles = new Set(metadata.resources.prototypes.map((entry) => entry.title));
   const sidebarTitle = readPrototypeSidebarTitle(projectRoot, sourceId);
   const generatedTitle = sourceId.replace(/[-_]+/gu, ' ').replace(/\s+/gu, ' ').trim();
   const baseTitle = sidebarTitle && sidebarTitle !== sourceId && sidebarTitle !== generatedTitle
     ? sidebarTitle
     : source.title || sourceId;
-  let number = 1;
-  let id = `${sourceId}-copy`;
-  let title = `${baseTitle}（副本）`;
-  let targetDir = path.join(prototypesDir, id);
-  while (usedIds.has(id.toLowerCase()) || usedTitles.has(title) || fs.lstatSync(targetDir, { throwIfNoEntry: false })) {
-    number += 1;
-    id = `${sourceId}-copy${number}`;
-    title = `${baseTitle}（副本 ${number}）`;
+  const releaseDir = path.join(getProjectExportsDir(projectRoot), 'prd-git');
+  let id: string;
+  let title: string;
+  let targetDir: string;
+  for (let number = 1; ; number += 1) {
+    id = number === 1 ? `${sourceId}-copy` : `${sourceId}-copy${number}`;
+    title = number === 1 ? `${baseTitle}（副本）` : `${baseTitle}（副本 ${number}）`;
     targetDir = path.join(prototypesDir, id);
+    const isOccupied = () => metadata.resources.prototypes.some((entry) =>
+      entry.id.toLowerCase() === id.toLowerCase() || entry.name.toLowerCase() === id.toLowerCase() || entry.title === title)
+      || fs.lstatSync(targetDir, { throwIfNoEntry: false })
+      || fs.lstatSync(path.join(releaseDir, id), { throwIfNoEntry: false });
+    if (isOccupied() || await hasGitHistory(projectRoot, targetDir)) continue;
+    metadata = store.getMetadata();
+    if (isOccupied()) continue;
+    fs.mkdirSync(targetDir);
+    break;
   }
 
-  fs.mkdirSync(targetDir);
   try {
     fs.cpSync(sourceDir, targetDir, {
       recursive: true,
       force: false,
       errorOnExist: true,
       filter: (file) => {
+        if (versionDirectories.has(path.basename(file).toLowerCase())) return false;
         if (fs.lstatSync(file).isSymbolicLink()) {
           throw new Error(`原型包含无法独立复制的符号链接：${portablePath(path.relative(sourceDir, file))}`);
         }
@@ -79,6 +111,12 @@ export async function duplicatePrototype(projectRoot: string, prototypesDir: str
       const target = path.join(targetDir, path.relative(sourceDir, absolute));
       return path.isAbsolute(value) ? target : portablePath(path.relative(projectRoot, target));
     };
+    let annotationEnabled = false;
+    try {
+      annotationEnabled = enableAnnotationForCompletedPrototype(projectRoot, metadata, id);
+    } catch (error) {
+      console.warn(`[Axhub] 副本 ${id} 无法自动启用 PRD 标注:`, error);
+    }
     store.saveMetadata({
       ...metadata,
       resources: {
@@ -97,7 +135,7 @@ export async function duplicatePrototype(projectRoot: string, prototypesDir: str
       },
       navigation: { ...metadata.navigation, prototypes: [...metadata.navigation.prototypes, id] },
     });
-    return { id, title };
+    return annotationEnabled ? { id, title } : { id, title, annotationEnabled: false as const };
   } catch (error) {
     await fs.promises.rm(targetDir, { recursive: true, force: true });
     throw error;

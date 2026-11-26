@@ -396,7 +396,7 @@ describe('cloud publishing API', () => {
     const html = files.find((file) => file.path === 'index.html')?.body.toString() ?? '';
     expect(html).toContain('<title>首页 &amp; 办公原型</title>');
     const icon = html.match(/rel="icon" type="image\/png" href="data:image\/png;base64,([^"]+)"/u)?.[1];
-    expect(icon).toBe(fs.readFileSync(new URL('../../../assets/images/favicon.ico', import.meta.url)).toString('base64'));
+    expect(icon).toBe(fs.readFileSync(new URL('../../../assets/images/prototype-favicon.png', import.meta.url)).toString('base64'));
     expect(files.find((file) => file.path === 'index.js')).toMatchObject({
       contentType: 'application/javascript; charset=utf-8',
     });

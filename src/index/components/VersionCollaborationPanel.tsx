@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Copy, Download, Loader2, RefreshCw, Sparkles, Upload } from 'lucide-react';
 import { toast } from 'sonner';
+import { copyToClipboard } from '../utils/clipboard';
 
 import { Button } from '@/components/ui/button';
 import { Field, FieldDescription, FieldLabelWithHint } from '@/components/ui/field';
@@ -15,7 +16,7 @@ import {
     type GitWorkspacePromptScene,
     type GitWorkspaceStatusResponse,
 } from '../services/api';
-import { generateGitCommitMessage } from '../domains/ai-generation/gitCommitMessageGeneration';
+import { buildGitCommitClipboardPrompt } from '../domains/ai-generation/gitCommitMessageGeneration';
 import {
     VersionCommitRow,
     VersionInfoRow,
@@ -288,7 +289,7 @@ export function VersionCollaborationPanel({
     const [errorMessage, setErrorMessage] = useState('');
     const [busyAction, setBusyAction] = useState<WorkspaceAction | null>(null);
     const [commitMessage, setCommitMessage] = useState('');
-    const [generatingCommitMessage, setGeneratingCommitMessage] = useState(false);
+    const [copyingCommitPrompt, setCopyingCommitPrompt] = useState(false);
     const [remoteUrl, setRemoteUrl] = useState('');
     const [onlineMode, setOnlineMode] = useState<'connect' | 'create'>('connect');
     const [createRepositoryName, setCreateRepositoryName] = useState('');
@@ -428,20 +429,20 @@ export function VersionCollaborationPanel({
         );
     };
 
-    const handleGenerateCommitMessage = async () => {
-        setGeneratingCommitMessage(true);
+    const handleCopyCommitPrompt = async () => {
+        setCopyingCommitPrompt(true);
         try {
-            const generatedMessage = await generateGitCommitMessage({
-                projectId,
+            const prompt = buildGitCommitClipboardPrompt({
                 scope: 'workspace',
                 status,
                 currentMessage: commitMessage,
             });
-            setCommitMessage(generatedMessage);
+            await copyToClipboard(prompt);
+            toast.success('已复制提示词，请交给本地 Agent 并粘贴生成的版本记录');
         } catch (error) {
-            toast.error(error instanceof Error ? error.message : 'AI 生成版本记录失败');
+            toast.error(error instanceof Error ? error.message : '复制版本记录提示词失败');
         } finally {
-            setGeneratingCommitMessage(false);
+            setCopyingCommitPrompt(false);
         }
     };
 
@@ -837,14 +838,14 @@ export function VersionCollaborationPanel({
                                                             variant="ghost"
                                                             size="icon-sm"
                                                             className="absolute right-1.5 top-1.5 h-7 w-7 text-muted-foreground hover:text-foreground"
-                                                            onClick={() => void handleGenerateCommitMessage()}
-                                                            disabled={isBusy || generatingCommitMessage || !isRepositoryReady || !status?.hasChanges}
-                                                            aria-label="AI生成版本记录"
+                                                            onClick={() => void handleCopyCommitPrompt()}
+                                                            disabled={isBusy || copyingCommitPrompt || !isRepositoryReady || !status?.hasChanges}
+                                                            aria-label="复制版本记录提示词"
                                                         >
-                                                            {generatingCommitMessage ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                                                            {copyingCommitPrompt ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
                                                         </Button>
                                                     </TooltipTrigger>
-                                                    <TooltipContent side="top">AI生成版本记录</TooltipContent>
+                                                    <TooltipContent side="top">复制版本记录提示词</TooltipContent>
                                                 </Tooltip>
                                             </TooltipProvider>
                                         </div>

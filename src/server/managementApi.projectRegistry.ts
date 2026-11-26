@@ -19,6 +19,7 @@ import { backfillMakeClientResourcePreviewLinks } from './makeClientRuntimeLinks
 import { getMakeClientDevStatus } from './makeClientProject.ts';
 import { handleProjectFolderBrowserApi } from './managementApi.folderBrowser.ts';
 import { handleMakeClientProjectApi } from './managementApi.makeClient.ts';
+import { enableAnnotationForCompletedPrototype } from './managementApi.prototypeAnnotation.ts';
 import type { ManagementApiOptions } from './managementApi.ts';
 import { PROTOTYPE_PLACEHOLDER_GUIDE } from './prototypePlaceholderGuide.ts';
 import { scanResourceFiles, type ResourceFileOpenMode } from './resourceFiles.ts';
@@ -160,6 +161,14 @@ function reconcileMetadataWithFilesystem(
             ...rest,
             generationStatus: 'waiting',
           };
+        }
+        if (scannedPrototype.filePath && !scannedPrototype.generationStatus
+          && (prototype.placeholder || prototype.generationStatus === 'waiting')) {
+          try {
+            enableAnnotationForCompletedPrototype(projectRoot, metadata, scannedPrototype.id);
+          } catch (error) {
+            console.warn(`[Axhub] 原型 ${scannedPrototype.id} 无法自动启用 PRD 标注:`, error);
+          }
         }
         if (filesystemPrototype.placeholder === true || filesystemPrototype.placeholderGuide) {
           changed = true;

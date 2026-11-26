@@ -1192,7 +1192,7 @@ export function useIndexPageResourceActions(params: any) {
         try {
             const confirmed = await appDialog.confirm({
                 title: `复制原型「${item.displayName || item.name}」？`,
-                description: '将在当前项目创建独立副本，包含页面、页面结构和已保存的需求文档。',
+                description: '副本包含页面、页面结构和已保存的需求文档。Git 历史与发布变更记录从副本自己的版本起算。',
                 confirmText: '确认复制',
                 cancelText: '取消',
             });
@@ -1205,8 +1205,12 @@ export function useIndexPageResourceActions(params: any) {
                 const payload = await response.json().catch(() => ({}));
                 throw new Error((payload as any).error || '创建副本失败');
             }
-            const { title } = await response.json();
-            messageApi.success(`已复制为「${title}」`);
+            const { title, annotationEnabled } = await response.json();
+            if (annotationEnabled === false) {
+                messageApi.warning(`已复制为「${title}」，自动开启 PRD 标注失败，可尝试在副本中手动开启。`);
+            } else {
+                messageApi.success(`已复制为「${title}」`);
+            }
             await loadData();
         } catch (error: any) {
             messageApi.error(error?.message || '创建副本失败');

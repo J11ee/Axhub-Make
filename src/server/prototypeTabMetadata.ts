@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { createProjectMetadataStore, readPrototypeSidebarTitle } from './projectCore/index.ts';
 
-const makeFavicon = new URL('../../assets/images/favicon.ico', import.meta.url);
+const prototypeFavicon = new URL('../../assets/images/prototype-favicon.png', import.meta.url);
 
 export function getPrototypeTabTitle(projectRoot: string, entryName: string, displayName?: string): string {
   const sidebarTitle = readPrototypeSidebarTitle(projectRoot, entryName);
@@ -12,6 +12,6 @@ export function getPrototypeTabTitle(projectRoot: string, entryName: string, dis
 }
 
 export function getPrototypeFaviconLink(): string {
-  const icon = fs.readFileSync(makeFavicon).toString('base64');
+  const icon = fs.readFileSync(prototypeFavicon).toString('base64');
   return `<link rel="icon" type="image/png" href="data:image/png;base64,${icon}">`;
 }

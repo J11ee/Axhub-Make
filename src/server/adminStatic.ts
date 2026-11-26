@@ -564,6 +564,8 @@ export function handleAdminStatic(req: IncomingMessage, res: ServerResponse, opt
     }
     return sendFile(res, filePath, {
       cacheControl: getAdminAssetCacheControl(url, pathname),
+      assetRequest: req.method === 'GET' && pathname.startsWith('/assets/') && /\.(?:js|css)$/u.test(pathname)
+        ? req : undefined,
     });
   }
 

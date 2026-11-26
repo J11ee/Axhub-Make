@@ -4264,12 +4264,18 @@ export function useIndexPagePreviewActions(params: any) {
                 return;
             }
             if (event.data.projectId !== selectedPrototypeProjectKey || event.data.targetPath !== pagePrdTarget) return;
-            void loadPagePrdRecords().catch((error: unknown) => console.error('[Axhub] 页面 PRD 刷新失败:', error));
+            const result = event.data.result as { pages: PagePrdRecords; source: unknown } | undefined;
+            if (result) {
+                setPagePrdRecords(result.pages);
+                setPrototypeAnnotationDocumentsFromSource(result.source);
+            } else {
+                void loadPagePrdRecords().catch((error: unknown) => console.error('[Axhub] 页面 PRD 刷新失败:', error));
+            }
             getPreviewIframes().filter((item) => item !== iframe).forEach((item) => configurePagePrd(item, { reload: true }));
         };
         window.addEventListener('message', onPagePrdMessage);
         return () => window.removeEventListener('message', onPagePrdMessage);
-    }, [configurePagePrd, getIframeOrigin, getPreviewIframes, loadPagePrdRecords, pagePrdTarget, selectedPrototypeProjectKey]);
+    }, [configurePagePrd, getIframeOrigin, getPreviewIframes, loadPagePrdRecords, pagePrdTarget, selectedPrototypeProjectKey, setPrototypeAnnotationDocumentsFromSource]);
 
     useEffect(() => {
         if (!pagePrdTarget || !selectedPrototypeProjectKey) return;
@@ -4298,12 +4304,12 @@ export function useIndexPagePreviewActions(params: any) {
 
     const handleOpenPagePrd = useCallback((id: string, edit: boolean) => {
         const iframe = getPrimaryPreviewIframe();
-        if (iframe) configurePagePrd(iframe, { reload: true, selection: { id, edit } });
+        if (iframe) configurePagePrd(iframe, { selection: { id, edit } });
     }, [configurePagePrd, getPrimaryPreviewIframe]);
 
     const handleOpenCurrentPagePrd = useCallback(() => {
         const iframe = getPrimaryPreviewIframe();
-        if (iframe) configurePagePrd(iframe, { reload: true, selection: { current: true } });
+        if (iframe) configurePagePrd(iframe, { selection: { current: true } });
     }, [configurePagePrd, getPrimaryPreviewIframe]);
 
     const replaceMountedPrototypeAnnotationSource = useCallback((source: unknown): boolean => {
@@ -4326,13 +4332,14 @@ export function useIndexPagePreviewActions(params: any) {
             const status = await apiService.getPrototypeAnnotationStatus(targetPath, requireProjectScope(projectId));
             setPrototypeAnnotationDocumentsFromSource(status.source);
             await loadPagePrdRecords();
+            getPreviewIframes().forEach((iframe) => configurePagePrd(iframe, { reload: true }));
         } catch (error) {
             console.error('[Axhub] 读取标注文档失败:', error);
             messageApi.error('读取标注文档失败，请稍后重试');
         } finally {
             setPrototypeAnnotationDocumentsLoading(false);
         }
-    }, [loadPagePrdRecords, messageApi, projectId, selectedItem, setPrototypeAnnotationDocumentsFromSource]);
+    }, [configurePagePrd, getPreviewIframes, loadPagePrdRecords, messageApi, projectId, selectedItem, setPrototypeAnnotationDocumentsFromSource]);
 
     const mutatePrototypeAnnotationDocuments = useCallback(async (
         payload: Record<string, unknown>,

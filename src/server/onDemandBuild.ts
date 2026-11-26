@@ -301,14 +301,17 @@ function createSameDirectoryStylePlugin(entryFilePath: string): Plugin {
 }
 
 function createExportPageDirectoriesPlugin(
+  projectRoot: string,
   entryFilePath: string,
   data: NonNullable<OnDemandBuildOptions['exportPageDirectories']>,
 ): Plugin {
   const moduleId = 'virtual:axhub-export-page-directories';
   const entryPath = resolveComparableFilePath(entryFilePath);
+  const routerPath = resolveComparableFilePath(path.join(projectRoot, 'src/common/useHashPage.ts'));
   const runtimePath = path.resolve(currentModuleDir, '../dev-template/exportPageDirectories.ts').replace(/\\/gu, '/');
   return {
     name: 'axhub-export-page-directories',
+    enforce: 'pre',
     resolveId(id) {
       if (id === moduleId) return `\0${id}`;
     },
@@ -320,8 +323,18 @@ function createExportPageDirectoriesPlugin(
       ].join('\n');
     },
     transform(code, id) {
-      if (resolveComparableFilePath(cleanModuleId(id)) !== entryPath) return;
-      return `import "${moduleId}";\n${code}`;
+      const file = resolveComparableFilePath(cleanModuleId(id));
+      if (file === entryPath) return `import "${moduleId}";\n${code}`;
+      if (file !== routerPath || code.includes('axhub:prototype-route-info')) return;
+      // The old Make template only reports routes to a parent frame.
+      return code.replace(/^function notifyHostPrototypeRouteInfo\([\s\S]*?^\}/mu, (notifier) => {
+        const post = /window\.parent\.postMessage\((\{\s*type:\s*['"]AXHUB_PROTOTYPE_ROUTE_INFO['"][\s\S]*?\}),\s*['"]\*['"]\);/u;
+        if (!post.test(notifier)) return notifier;
+        return notifier.replace(/\s*\|\|\s*window\.parent === window/u, '').replace(post, (_, payload: string) =>
+          `const routeInfo = ${payload};\n`
+          + `    window.dispatchEvent(new CustomEvent('axhub:prototype-route-info', { detail: routeInfo }));\n`
+          + `    if (window.parent !== window) window.parent.postMessage(routeInfo, '*');`);
+      });
     },
   };
 }
@@ -356,7 +369,7 @@ export async function buildOnDemand(
       tailwindcss(),
       createSameDirectoryStylePlugin(entryFilePath),
       createAnnotationSourceMarkdownPlugin(projectRoot, { mode: 'build' }),
-      options.exportPageDirectories && createExportPageDirectoriesPlugin(entryFilePath, options.exportPageDirectories),
+      options.exportPageDirectories && createExportPageDirectoriesPlugin(projectRoot, entryFilePath, options.exportPageDirectories),
       react({
         jsxRuntime: 'classic',
         babel: { configFile: false, babelrc: false },

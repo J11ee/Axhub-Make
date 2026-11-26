@@ -134,6 +134,7 @@ async function startAdminStaticServer(projectRoot: string, adminRoot: string) {
   return startMakeServer({
     projectRoot,
     adminRoot,
+    serverInfoHomeDir: projectRoot,
     host: 'localhost',
     port: 0,
   });
@@ -359,6 +360,35 @@ describe('make-server admin static assets', () => {
     }
   });
 
+  it('validates cached admin chunks after a rebuild', async () => {
+    const projectRoot = createTempRoot('axhub-admin-cache-project-');
+    const adminRoot = createTempRoot('axhub-admin-cache-dist-');
+    const chunk = path.join(adminRoot, 'assets/chunks/editor.js');
+    const source = 'console.log("editor");\n';
+    writeFile(chunk, source);
+    const server = await startAdminStaticServer(projectRoot, adminRoot);
+
+    try {
+      const url = `${server.origin}/assets/chunks/editor.js`;
+      const response = await fetch(url);
+      const etag = response.headers.get('etag')!;
+      expect(etag).toBeTruthy();
+      expect(await response.text()).toBe(source);
+
+      const cached = await fetch(url, { headers: { 'If-None-Match': etag } });
+      expect(cached.status).toBe(304);
+      expect(await cached.text()).toBe('');
+
+      writeFile(chunk, `${source}\n// rebuilt`);
+      const rebuilt = await fetch(url, { headers: { 'If-None-Match': etag } });
+      expect(rebuilt.status).toBe(200);
+      expect(rebuilt.headers.get('etag')).not.toBe(etag);
+      expect(await rebuilt.text()).toContain('// rebuilt');
+    } finally {
+      await server.close();
+    }
+  });
+
   it('serves resource canvas template HTML without Vite dev-only module imports', async () => {
     const projectRoot = createTempRoot('axhub-canvas-static-project-');
     const adminRoot = createTempRoot('axhub-canvas-static-dist-');
@@ -488,12 +518,7 @@ describe('make-server admin static assets', () => {
       projectRoot,
       startedAt: new Date().toISOString(),
     });
-    const server = await startMakeServer({
-      projectRoot,
-      adminRoot,
-      host: 'localhost',
-      port: 0,
-    });
+    const server = await startAdminStaticServer(projectRoot, adminRoot);
 
     try {
       const entry = await fetch(`${server.origin}/opencode/`);

@@ -6,6 +6,7 @@ import type { ItemData, PromptClientPreference } from '../../types';
 import type { CanvasAiSubmitRequest } from '../shared/CanvasGenerationComposer';
 import type { ThemeResourceItem } from '../resources/resource.types';
 import PrototypeGenerationComposer, { type PrototypeGenerationComposerSettings } from './PrototypeGenerationComposer';
+import type { PrototypeGenerationArtifact } from './acpPrototypeAgentClient';
 import {
   PROTOTYPE_PLACEHOLDER_FILE_ID,
   createPrototypeGeneratorElement,
@@ -172,7 +173,7 @@ function pickCreatedPrototype(items: ItemData[], beforePrototypeNames: Set<strin
   return createdItems[createdItems.length - 1] ?? null;
 }
 
-function pickPrototypeFromArtifact(items: ItemData[], artifact: any, fallbackNames: Set<string>): ItemData | null {
+function pickPrototypeFromArtifact(items: ItemData[], artifact: PrototypeGenerationArtifact): ItemData | null {
   if (!artifact || artifact.kind !== 'prototype') return null;
   const target = artifact.target && typeof artifact.target === 'object' ? artifact.target : {};
   const metadata = artifact.metadata && typeof artifact.metadata === 'object' ? artifact.metadata : {};
@@ -191,7 +192,7 @@ function pickPrototypeFromArtifact(items: ItemData[], artifact: any, fallbackNam
     const matched = items.find((item) => item?.name === candidate || item?.resourceId === candidate);
     if (matched) return matched;
   }
-  return pickCreatedPrototype(items, fallbackNames);
+  return null;
 }
 
 async function fetchProjectPrototypes(projectId: string): Promise<ItemData[]> {
@@ -594,6 +595,7 @@ export default function CanvasPrototypeGenerationTool({
     const generatorId = selectedInfo.element.id;
     const selectedTheme = (themes || []).find((theme) => theme.name === settings.themeName) || null;
     const selectedPromptClient = providerToPromptClientPreference(request.provider) || preferredPromptClient;
+    const prototypeArtifacts: PrototypeGenerationArtifact[] = [];
     const task = await getPrototypeGenerationTaskStore().submit({
       prompt,
       preferredPromptClient: selectedPromptClient,
@@ -635,6 +637,25 @@ export default function CanvasPrototypeGenerationTool({
       },
       onAgentDone: async (runningTaskRecord) => {
         const refreshedPrototypes = await refreshProjectPrototypes();
+        const newPrototypes = new Set(prototypeArtifacts.map((artifact) => pickPrototypeFromArtifact(refreshedPrototypes, artifact)));
+        for (const prototype of newPrototypes) {
+          if (!prototype || beforePrototypeNames.has(prototype.name) || !prototype.filePath
+            || prototype.previewDisabled || prototype.placeholder || prototype.generationStatus) continue;
+          try {
+            const response = await fetch(withProjectScope('/api/prototype-annotation/enable', { projectId }), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                targetPath: `prototypes/${prototype.resourceId || prototype.name}`,
+                pages: prototype.pages,
+              }),
+            });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          } catch (error) {
+            console.warn('[Axhub] 无法自动启用 PRD 标注:', error);
+            toast.warning(`「${prototype.displayName || prototype.name}」可通过 PRD 标注手动开启`);
+          }
+        }
         const createdPrototype = pickCreatedPrototype(refreshedPrototypes, beforePrototypeNames);
         if (createdPrototype) {
           replaceGeneratorWithPrototype(generatorId, createdPrototype, runningTaskRecord);
@@ -643,8 +664,10 @@ export default function CanvasPrototypeGenerationTool({
       },
       onArtifact: async (artifact, runningTaskRecord) => {
         if (artifact.kind !== 'prototype') return;
+        if (artifact.operation === 'created') prototypeArtifacts.push(artifact);
         const refreshedPrototypes = await refreshProjectPrototypes();
-        const prototype = pickPrototypeFromArtifact(refreshedPrototypes, artifact, beforePrototypeNames);
+        const prototype = pickPrototypeFromArtifact(refreshedPrototypes, artifact)
+          ?? pickCreatedPrototype(refreshedPrototypes, beforePrototypeNames);
         if (prototype) {
           replaceGeneratorWithPrototype(generatorId, prototype, runningTaskRecord);
         }
@@ -666,6 +689,7 @@ export default function CanvasPrototypeGenerationTool({
     excalidrawAPI,
     onSceneMutated,
     preferredPromptClient,
+    projectId,
     prototypes,
     refreshProjectPrototypes,
     replaceGeneratorWithPrototype,

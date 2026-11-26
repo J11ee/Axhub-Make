@@ -4,33 +4,25 @@ import path from 'node:path';
 import { finished } from 'node:stream/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import archiver from 'archiver';
-import { PRD_GIT_DIR, prdGitPageTitles, type PrdGitDraft, type PrdGitLedger, type PrdGitPage, type PrdGitSummary } from '../common/prdGit.ts';
+import { PRD_GIT_DIR, prdGitPageTitles, type PrdGitDraft, type PrdGitLedger, type PrdGitPage } from '../common/prdGit.ts';
 import type { PagePrdRecords } from '../common/pagePrdRecords.ts';
 import { buildExportHtmlStaticFiles, type ExportHtmlOptions } from './exportHtmlArchive.ts';
 import { readJsonBody, sendFile, sendJson } from './http.ts';
 import { isResolvedProjectPathSafe } from './managementApi.projectRegistry.ts';
 import { getProjectExportsDir } from './projectCore/paths.ts';
+import { PRD_GIT_DRAFT_MAX_AGE } from './prdGitDraftCleanup.ts';
 import { diffPrdSnapshots } from './prdGitDiff.ts';
-import { createPrototypePagePrdStore } from './prototypePagePrds.ts';
+import { diffReleaseSource, readReleaseSource } from './prdGitSource.ts';
+import { readReleaseRecord, releaseRecordTemplate } from './prdGitRecord.ts';
+import { findInitialPrototypeCommit, PrdGitError, readReleaseDocuments, requireCleanReleaseHead, withReleaseWorktree } from './prdGitWorkspace.ts';
 
 interface Context {
   projectRoot: string;
   sourceFile: string;
   prototypeId: string;
   targetPath: string;
-  pages?: PrdGitPage[];
   exportOptions: ExportHtmlOptions;
   attachment: (fileName: string) => string;
-}
-
-function readPageList(body: unknown, fallback: PrdGitPage[] | undefined) {
-  const pages = (body as { pages?: unknown }).pages;
-  if (!Array.isArray(pages)) return fallback;
-  return pages.flatMap((page): PrdGitPage[] => {
-    if (typeof page?.id !== 'string' || !page.id.trim() || typeof page.title !== 'string' || !page.title.trim()) return [];
-    const group = typeof page.group === 'string' ? page.group.trim() : '';
-    return [{ id: page.id.trim(), title: page.title.trim(), ...(group ? { group } : {}) }];
-  });
 }
 
 function currentPrdReferences(records: PagePrdRecords) {
@@ -39,10 +31,6 @@ function currentPrdReferences(records: PagePrdRecords) {
 
 const activePublishes = new Set<string>();
 const validId = /^[a-f0-9]{64}$/u;
-
-class PrdGitError extends Error {
-  constructor(message: string, readonly status = 400) { super(message); }
-}
 
 function readJson(file: string): unknown {
   if (!fs.existsSync(file)) return undefined;
@@ -63,22 +51,6 @@ function writeAtomic(file: string, value: unknown) {
   }
 }
 
-function textSummary(value: unknown, ids: Set<string>, draftId: string): PrdGitSummary {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new PrdGitError('摘要格式无效');
-  }
-  const { id, summary, descriptions = {} } = value as Record<string, unknown>;
-  if (id !== draftId || typeof summary !== 'string' || summary.length > 4000
-    || typeof descriptions !== 'object' || descriptions === null || Array.isArray(descriptions)) {
-    throw new PrdGitError('草稿无效或已过期，请重新生成摘要');
-  }
-  const entries = Object.entries(descriptions);
-  if (entries.some(([key, text]) => !ids.has(key) || typeof text !== 'string' || text.length > 2000)) {
-    throw new PrdGitError('摘要包含未知变更 ID 或文本过长');
-  }
-  return { summary: summary.trim(), descriptions: Object.fromEntries(entries.map(([key, value]) => [key, (value as string).trim()])) };
-}
-
 async function writeArchive(file: string, options: ExportHtmlOptions) {
   const files = await buildExportHtmlStaticFiles(options);
   const archive = archiver('zip', { zlib: { level: 6 } });
@@ -94,21 +66,29 @@ async function writeArchive(file: string, options: ExportHtmlOptions) {
 export async function handlePrdGit(req: IncomingMessage, res: ServerResponse, url: URL, context: Context) {
   const { projectRoot, sourceFile, prototypeId, targetPath, exportOptions, attachment } = context;
   const prototypeDir = path.dirname(sourceFile);
-  const dir = path.join(prototypeDir, PRD_GIT_DIR, prototypeId);
+  const dir = path.join(getProjectExportsDir(projectRoot), 'prd-git', prototypeId);
   const filePath = path.join(dir, 'git.json');
-  const packageDir = path.join(getProjectExportsDir(projectRoot), 'prd-git', prototypeId);
+  const legacyPath = path.join(prototypeDir, PRD_GIT_DIR, prototypeId, 'git.json');
+  const relativePrototype = path.relative(projectRoot, prototypeDir).split(path.sep).join('/');
+  const relativeEntry = path.relative(projectRoot, sourceFile);
   const action = url.searchParams.get('action');
   const includeSource = url.searchParams.get('includeSource') === '1';
   const id = url.searchParams.get('id') ?? '';
   const lockKey = filePath.toLowerCase();
+  const publishing = action === 'publish' && req.method === 'POST';
+  if (publishing && activePublishes.has(lockKey)) {
+    sendJson(res, { error: '当前原型正在打包，请稍后重试' }, { status: 409 });
+    return;
+  }
+  if (publishing) activePublishes.add(lockKey);
   try {
-    if (![filePath, packageDir].every((file) => isResolvedProjectPathSafe(projectRoot, file))) {
+    if (![filePath, legacyPath, dir].every((file) => isResolvedProjectPathSafe(projectRoot, file))) {
       throw new PrdGitError('版本记录路径无效');
     }
     if (action === 'download' && req.method === 'GET') {
       if (activePublishes.has(lockKey)) throw new PrdGitError('当前原型正在打包，请稍后重试', 409);
       if (!validId.test(id)) throw new PrdGitError('导出编号无效');
-      const artifact = path.join(packageDir, id + '.zip');
+      const artifact = path.join(dir, id + '.zip');
       if (!isResolvedProjectPathSafe(projectRoot, artifact) || !fs.existsSync(artifact)) {
         throw new PrdGitError('导出包不存在，请重新打开导出弹窗', 404);
       }
@@ -119,127 +99,207 @@ export async function handlePrdGit(req: IncomingMessage, res: ServerResponse, ur
       return;
     }
 
-    const stored = readJson(filePath) as PrdGitLedger | undefined;
+    const stored = (readJson(filePath) ?? readJson(legacyPath)) as PrdGitLedger | undefined;
     if (stored !== undefined && (!stored || stored.schemaVersion !== 1 || stored.prototypeId !== prototypeId
       || !Array.isArray(stored.releases) || !stored.baseline || typeof stored.baseline !== 'object')) {
       throw new PrdGitError('正式版本记录格式或原型归属无效，请检查 ' + filePath);
     }
     const ledger: PrdGitLedger = stored ?? { schemaVersion: 1, prototypeId, baseline: {}, releases: [] };
     if (action === 'history' && req.method === 'GET') {
-      const currentPrds = currentPrdReferences(createPrototypePagePrdStore(projectRoot, prototypeDir).list());
-      sendJson(res, { filePath, releases: ledger.releases, currentPrds });
+      const { records, documentTitles } = readReleaseDocuments(projectRoot, prototypeDir);
+      sendJson(res, { filePath: fs.existsSync(filePath) || !stored ? filePath : legacyPath,
+        releases: ledger.releases, currentPrds: currentPrdReferences(records), documentTitles });
       return;
     }
     if (!((action === 'prepare' && req.method === 'POST') || (action === 'refresh' && req.method === 'GET')
       || (action === 'publish' && req.method === 'POST'))) {
       throw new PrdGitError('版本操作无效', 405);
     }
-    if (action === 'publish' && validId.test(id) && ledger.releases.some((release) => release.id === id)
-      && fs.existsSync(path.join(packageDir, id + '.zip'))) {
-      sendJson(res, { id, releases: ledger.releases });
-      return;
+    const commitHash = await requireCleanReleaseHead(projectRoot, relativePrototype);
+    const latest = ledger.releases.at(-1);
+    const existingRelease = ledger.releases.find((release) => release.commitHash === commitHash);
+    const alreadyReleased = Boolean(existingRelease);
+    const previousId = latest?.id ?? null;
+    const mode = url.searchParams.get('mode') ?? 'summary';
+    if (mode !== 'summary' && mode !== 'direct') throw new PrdGitError('发布方式无效');
+    const direct = mode === 'direct';
+    const previousCommitHash = ledger.lastPublishedCommitHash ?? [...ledger.releases].reverse().find((release) => !!release.commitHash)?.commitHash;
+    const first = !previousCommitHash;
+    const comparisonCommitHash = previousCommitHash ?? (direct || alreadyReleased ? undefined
+      : await findInitialPrototypeCommit(projectRoot, commitHash, relativeEntry));
+    const releaseId = existingRelease ? existingRelease.id
+      : createHash('sha256').update(JSON.stringify([previousId, commitHash])).digest('hex');
+    const contextId = createHash('sha256').update(JSON.stringify([releaseId, includeSource, previousCommitHash, comparisonCommitHash])).digest('hex');
+    const directId = createHash('sha256').update(JSON.stringify([prototypeId, commitHash, previousId, previousCommitHash, includeSource, mode])).digest('hex');
+    const draftId = direct ? directId : action === 'prepare'
+      ? createHash('sha256').update(randomUUID()).digest('hex') : id;
+    if (publishing && !direct && alreadyReleased) {
+      throw new PrdGitError('该 Git 提交已发布，请从版本历史查看。', 409);
+    }
+    if (action !== 'prepare' && (!validId.test(id) || id !== draftId)) {
+      throw new PrdGitError('Git 提交或发布基线已变更，请重新读取差异并确认。', 409);
     }
 
-    const snapshot: PagePrdRecords = Object.fromEntries(
-      Object.entries(createPrototypePagePrdStore(projectRoot, prototypeDir).list()).sort(([a], [b]) => a.localeCompare(b)),
-    );
-    const missing = Object.values(snapshot).find((entry) => entry.missing);
-    if (missing) throw new PrdGitError('已绑定的需求文件缺失：' + missing.path);
-    const previousId = ledger.releases.at(-1)?.id ?? null;
-    const draftId = createHash('sha256').update(JSON.stringify([previousId, snapshot, includeSource])).digest('hex');
-    if (action !== 'prepare' && id !== draftId) {
-      throw new PrdGitError('PRD 或发布基线已变动，请重新读取差异并确认', 409);
-    }
-    const first = previousId === null;
-    const changes = first ? [] : diffPrdSnapshots(ledger.baseline, snapshot);
-    const ids = new Set(changes.map((change) => change.id));
+    const readSnapshot = (commit: string) => withReleaseWorktree(projectRoot, commit, async (checkout) => ({
+      ...readReleaseDocuments(checkout, path.join(checkout, relativePrototype)),
+      source: await readReleaseSource(checkout, relativeEntry, relativePrototype, commit),
+    }));
+    const snapshot = await readSnapshot(commitHash);
+    const before = !direct && !alreadyReleased && comparisonCommitHash && comparisonCommitHash !== commitHash
+      ? await readSnapshot(comparisonCommitHash).catch((error: unknown) => {
+        throw new PrdGitError('读取差异比较基线失败，请确认其提交仍在本项目 Git 中。' + (error instanceof Error ? ' ' + error.message : ''), 409);
+      }) : snapshot;
+    const changes = direct ? [] : diffPrdSnapshots(before.records, snapshot.records);
+    const { files, prototypeChanges } = direct ? { files: [], prototypeChanges: [] } : diffReleaseSource(before.source, snapshot.source);
+    const relatedPaths = [...new Set([
+      // Make's shared router is bundled from the pinned commit even if its local copy is dirty.
+      ...[...snapshot.source.files.keys()].filter((file) => file !== 'src/common/useHashPage.ts'),
+      ...Object.values(snapshot.records).map(({ path }) => path),
+    ])].filter((file) => !file.startsWith(relativePrototype + '/'));
+    await requireCleanReleaseHead(projectRoot, relativePrototype, commitHash, relatedPaths);
+    const missing = Object.values(snapshot.records).find((entry) => entry.missing);
+    if (missing) throw new PrdGitError('提交中的需求文件缺失：' + missing.path);
+    const prototypeName = snapshot.source.name ?? prototypeId;
+    const noChanges = !direct && !first && !alreadyReleased && files.length === 0 && changes.length === 0
+      && prototypeChanges.length === 0 && before.source.name === snapshot.source.name;
+    const needsSummary = !direct && !alreadyReleased && !noChanges;
+    const pages: PrdGitPage[] = [...snapshot.source.pages.values()].map(({ id, title, group }) => ({ id, title, group }));
+    const currentTitles = prdGitPageTitles(pages);
+    const previousTitles = new Map([
+      ...ledger.releases.flatMap((release) => Object.entries(release.pageTitles ?? {})),
+      ...prdGitPageTitles([...before.source.pages.values()]),
+    ]);
+    for (const [key, title] of Object.entries(before.documentTitles)) snapshot.documentTitles[key] ??= title;
+    const affectedPages = new Set([
+      ...(first ? [...pages.map(({ id }) => id), ...Object.keys(snapshot.records)] : []),
+      ...changes.map(({ pageId }) => pageId), ...prototypeChanges.map(({ pageId }) => pageId),
+    ]);
+    const pageTitles = Object.fromEntries([...affectedPages].map((pageId) =>
+      [pageId, snapshot.documentTitles[pageId] || currentTitles.get(pageId) || previousTitles.get(pageId) || pageId]));
+    const changedDocumentFiles = changes.flatMap(({ pageId }) => [before.records[pageId]?.path, snapshot.records[pageId]?.path]
+      .filter((file): file is string => !!file));
+    const releaseFiles = [...new Set([...files, ...changedDocumentFiles])].sort();
+
     const draftDir = path.join(dir, 'drafts', draftId);
     const diffFile = path.join(draftDir, 'diff.json');
     const summaryFile = path.join(draftDir, 'summary.json');
-    if (![diffFile, summaryFile].every((file) => isResolvedProjectPathSafe(projectRoot, file))) {
+    if (!direct && ![diffFile, summaryFile].every((file) => isResolvedProjectPathSafe(projectRoot, file))) {
       throw new PrdGitError('草稿路径无效');
     }
-    if (action !== 'publish') {
-      const docs = Object.fromEntries(Object.entries(snapshot).map(([pageId, record]) => [pageId, path.resolve(projectRoot, record.path)]));
-      if (action === 'prepare' && (first || changes.length)) {
+    const storedDraft = (direct || action === 'prepare' ? undefined : readJson(diffFile)) as
+      { id?: string; generatedAt?: string; contextId?: string; prototypeId?: string } | undefined;
+    if (!direct && action !== 'prepare' && (!storedDraft || storedDraft.prototypeId !== prototypeId
+      || (storedDraft.contextId ?? storedDraft.id) !== contextId
+      || Date.now() - Date.parse(storedDraft.generatedAt ?? '') >= PRD_GIT_DRAFT_MAX_AGE)) {
+      throw new PrdGitError('草稿或发布基线已过期，请重新读取差异。', 409);
+    }
+    const preparedAt = storedDraft?.id === draftId && typeof storedDraft.generatedAt === 'string' ? storedDraft.generatedAt : undefined;
+    const generatedAt = preparedAt ?? new Date().toISOString();
+    const template = releaseRecordTemplate(draftId, prototypeId, prototypeName, generatedAt, commitHash,
+      comparisonCommitHash, changes, prototypeChanges, pageTitles);
+    if (!publishing) {
+      if (action === 'prepare' && needsSummary) {
         fs.mkdirSync(draftDir, { recursive: true });
-        writeAtomic(diffFile, { id: draftId, first, previousId, changes, pages: snapshot });
+        writeAtomic(diffFile, { id: draftId, contextId, first, prototypeId, prototypeName, generatedAt, previousId, commitHash, previousCommitHash,
+          comparisonCommitHash,
+          changes, prototypeChanges, files: releaseFiles, pageTitles, documents: snapshot.records,
+          previousDocumentPaths: Object.fromEntries(Object.entries(before.records).map(([key, { path }]) => [key, path])) });
       }
       const draft: PrdGitDraft = {
-        id: draftId, first, changes, filePath, releases: ledger.releases, currentPrds: currentPrdReferences(snapshot),
-        prompt: (first || changes.length) ? [
-          '为 Axhub Make 的本次页面 PRD 发布起草摘要，只使用给出的项目资料。',
+        id: draftId, first, commitHash, previousCommitHash, comparisonCommitHash, changes, files: releaseFiles, needsSummary, prototypeChanges,
+        ...(noChanges ? { noChanges } : {}),
+        ...(needsSummary ? { recordPath: summaryFile } : {}),
+        filePath, releases: ledger.releases, currentPrds: currentPrdReferences(snapshot.records),
+        documentTitles: snapshot.documentTitles,
+        prompt: needsSummary ? [
+          '根据固定的 Git 提交和程序计算的实际差异，为当前 Axhub Make 原型起草简体中文 HTML 发布记录。',
           '项目根目录：' + projectRoot,
-          '原型目录：' + prototypeDir,
-          '已绑定 PRD（页面 ID 对应绝对路径）：',
-          ...Object.entries(docs).map(([pageId, file]) => pageId + ' → ' + file),
-          '正式发布记录（首发可能尚不存在）：' + filePath,
-          '本次已保存快照与系统计算的差异：' + diffFile,
-          '可在项目 Git 仓库中对相关 PRD 路径只读使用 git log、git diff。以正式发布基线和本次差异为准。',
-          '用简体中文概括本次业务变化。严格按差异文件中的变更 ID 写简述，不更改类型、页面关联、定位或历史。首发只写整体摘要。',
-          '只写入下列摘要文件，不修改 PRD、源码、正式发布记录，不执行 git add、git commit、git push。',
+          '当前原型：' + prototypeName + '（' + prototypeId + '）',
+          '本次 Git 提交：' + commitHash,
+          '差异比较基线（' + (first ? '原型首次入库' : '上次成功导出') + '）：' + comparisonCommitHash,
+          '差异及本次 PRD 快照：' + diffFile,
+          '使用只读 git show 和 git diff 查看固定提交中列出的原型文件，说明用户可感知的功能或交互变化。',
+          '按页面归组。每页先写原型变化，再紧跟该页 PRD 变化。原型简述只写页面行为，PRD 简述只写需求文档的实际差异；独立 PRD 写入 freeDocuments。',
+          '先阅读变更前后的 PRD，把同一页或同一独立文档中属于同一业务事项的差异合并为一条。字段名与字段说明合写，新加的一节及其按钮占位项合写；独立变化的业务规则分别写，条数随实际变化决定。',
+          '每条用一句简洁的话说明文档改了什么。只有名称或占位时，如实说明规则待补充。比如关联类型列及其显示说明合成「补充列表中关联类型列的说明」，交互说明标题和三个按钮占位合成「在交互说明中补充启用、禁用、流程设计三个按钮条目，具体操作规则待补充」。',
+          '对移除的 PRD 条目，按差异比较基线读取对应 Markdown，并用前后锚点定位。连续删除项按旧文档顺序对应。只写业务简述，禁止摘抄或复原删除原文。',
+          '首发概括交付范围。概括共用组件的变化和影响。忽略纯排版、注释及其他原型的改动。',
+          '只写入以下路径，保留提交、源码、PRD 和正式发布记录。版本名称和摘要不能为空。',
           '摘要输出路径：' + summaryFile,
-          '输出严格 JSON，格式为 ' + JSON.stringify({ id: draftId, summary: '本次发布摘要', descriptions: Object.fromEntries(changes.map((change) => [change.id, '简述'])) }),
+          '按此三段结构写入严格 JSON。保留版本身份、页面和分类，填写版本名称、摘要和原型简述。每个页面或独立文档的 prd 数组可以归并为较少的条目，每条填写 description 和 changeIds，将其对应的原始差异 ID 写入 changeIds。每个 ID 必须在所属页面或文档内恰好使用一次。',
+          'JSON 的 summary 是完整发布摘要；按主题自然分段，段间空一行。摘要较长时分成清楚的段落，内容较短时不要为了分段而凑段。发布后 JSON 的 summary 保存到正式记录字段 historySummary。',
+          '写入记录文件后，聊天中另写一句更短的摘要，供用户粘贴到发布弹窗确认或修改。该短摘要保存到正式记录字段 summary，不能原样复用 JSON 中的长摘要。逐项明细留在记录文件中。',
+          '输出模板：' + JSON.stringify(template),
+          '写入成功后，在聊天中按以下两项回复，方便分别粘贴到 Make 发布弹窗。',
+          '记录文件 ID：' + template.release.id,
+          '简短摘要：另写一句更短的摘要，供发布历史概览使用。',
         ].join('\n') : '',
       };
-      try {
-        const candidate = readJson(summaryFile);
-        if (candidate !== undefined) draft.agentSummary = textSummary(candidate, ids, draftId);
-      } catch {
-        draft.agentError = 'Agent 草稿无效，请检查 JSON、草稿 ID 和变更 ID 后刷新';
+      if (needsSummary && fs.existsSync(summaryFile)) {
+        try {
+          readReleaseRecord(summaryFile, template, prototypeChanges);
+          draft.recordId = template.release.id;
+        } catch {
+          draft.agentError = 'Agent 发布记录无效，请检查 JSON、原型、提交及变更明细后刷新。';
+        }
       }
       sendJson(res, draft);
       return;
     }
 
-    if (activePublishes.has(lockKey)) throw new PrdGitError('当前原型正在打包，请稍后重试', 409);
-    activePublishes.add(lockKey);
-    try {
-      const body = await readJsonBody(req);
-      const summary = textSummary(body, ids, draftId);
-      const pages = readPageList(body, context.pages);
-      const recordsRelease = first || changes.length > 0;
-      if (recordsRelease && !summary.summary) throw new PrdGitError('请填写发布摘要');
-      fs.mkdirSync(packageDir, { recursive: true });
-      const artifact = path.join(packageDir, draftId + '.zip');
-      const pending = artifact + '.' + randomUUID() + '.tmp';
-      const currentTitles = prdGitPageTitles(pages);
-      const previousTitles = new Map(ledger.releases.flatMap((release) => Object.entries(release.pageTitles ?? {})));
-      const affectedPages = new Set(first ? Object.keys(snapshot) : changes.map(({ pageId }) => pageId));
-      const pageTitles = Object.fromEntries([...affectedPages].flatMap((pageId) => {
-        const title = currentTitles.get(pageId) || previousTitles.get(pageId);
-        return title ? [[pageId, title]] : [];
-      }));
-      const updated: PrdGitLedger = recordsRelease ? {
-        ...ledger, baseline: snapshot,
-        releases: [...ledger.releases, {
-          id: draftId, previousId, publishedAt: new Date().toISOString(), first, changes, ...summary,
-          ...(Object.keys(pageTitles).length ? { pageTitles } : {}),
-        }],
-      } : ledger;
-      try {
-        // The ZIP is complete before advancing the baseline. A failed ledger write can be retried with this same draft.
-        await writeArchive(pending, { ...exportOptions, includeSource, prdGit: { ledger: updated, records: snapshot, targetPath, pages } });
-        fs.renameSync(pending, artifact);
-        if (recordsRelease) {
-          fs.mkdirSync(dir, { recursive: true });
-          try {
-            writeAtomic(filePath, updated);
-          } catch (error) {
-            fs.rmSync(artifact, { force: true });
-            throw error;
-          }
-        }
-      } finally {
-        fs.rmSync(pending, { force: true });
+    if (!direct && !needsSummary) throw new PrdGitError('相对上次成功导出，当前原型与 PRD 没有可登记的变化。', 409);
+    const body = await readJsonBody(req).catch(() => { throw new PrdGitError('发布确认请求格式无效。'); });
+    if ((!direct && !preparedAt) || body?.id !== draftId) throw new PrdGitError('发布准备已过期，请重新读取差异。', 409);
+    const updated: PrdGitLedger = { ...ledger, lastPublishedCommitHash: commitHash };
+    if (!direct) {
+      if (typeof body.recordId !== 'string' || !body.recordId.trim()) throw new PrdGitError('请输入 Agent 回复的发布记录 ID。');
+      if (body.recordId !== template.release.id) throw new PrdGitError('发布记录 ID 与本次发布不匹配，请核对粘贴的 ID。');
+      if (!fs.existsSync(summaryFile)) throw new PrdGitError('未找到发布记录文件，请让 Agent 按提示词写入后再确认。');
+      if (typeof body.summary !== 'string' || !body.summary.trim() || body.summary.length > 4000) {
+        throw new PrdGitError('请输入 1 至 4000 字的发布摘要。');
       }
-      sendJson(res, { id: draftId, releases: updated.releases });
-    } finally {
-      activePublishes.delete(lockKey);
+      let record: ReturnType<typeof readReleaseRecord>;
+      try {
+        record = readReleaseRecord(summaryFile, template, prototypeChanges);
+      } catch (error) {
+        if (error instanceof PrdGitError) throw error;
+        throw new PrdGitError('发布记录文件不可读取或 JSON 格式无效，请重新生成。');
+      }
+      updated.releases = [...ledger.releases, {
+        id: releaseId, previousId, publishedAt: new Date().toISOString(), first, changes, comparisonCommitHash,
+        ...record, historySummary: record.summary, summary: body.summary.trim(), prototypeName, commitHash, files: releaseFiles, pageTitles,
+      }];
     }
+    await requireCleanReleaseHead(projectRoot, relativePrototype, commitHash, relatedPaths);
+    fs.mkdirSync(dir, { recursive: true });
+    const artifactId = direct ? createHash('sha256').update(randomUUID()).digest('hex') : draftId;
+    const artifact = path.join(dir, artifactId + '.zip');
+    const pending = artifact + '.' + randomUUID() + '.tmp';
+    try {
+      await withReleaseWorktree(projectRoot, commitHash, async (checkout) => {
+        const mediaRoot = exportOptions.mediaRoot && path.resolve(checkout, path.relative(projectRoot, exportOptions.mediaRoot));
+        await writeArchive(pending, {
+          ...exportOptions, projectRoot: checkout, sourceFile: path.join(checkout, relativeEntry), mediaRoot, includeSource,
+          prdGit: { packageCommit: commitHash, ledger: updated, records: snapshot.pages, documents: snapshot.records, targetPath, pages },
+        });
+      }, true);
+      await requireCleanReleaseHead(projectRoot, relativePrototype, commitHash, relatedPaths);
+      fs.renameSync(pending, artifact);
+      try {
+        if (!direct || ledger.lastPublishedCommitHash !== commitHash) writeAtomic(filePath, updated);
+      } catch (error) {
+        fs.rmSync(artifact, { force: true });
+        throw error;
+      }
+    } finally {
+      fs.rmSync(pending, { force: true });
+    }
+    sendJson(res, { id: artifactId, releases: updated.releases });
   } catch (error) {
     sendJson(res, { error: error instanceof Error ? error.message : '版本操作失败' }, {
       status: error instanceof PrdGitError ? error.status : 500,
     });
+  } finally {
+    if (publishing) activePublishes.delete(lockKey);
   }
 }

@@ -20,20 +20,9 @@ type AnnotationSource = {
 type AnnotationRuntime = {
   replaceSource(source: AnnotationSource): Promise<void> | void;
 };
-type AnnotationBrowser = {
-  createAnnotationViewer(config: {
-    source: AnnotationSource;
-    options: {
-      getCurrentPageId(): string;
-      onDirectoryRoute(node: { id: string }): void;
-      onTargetRoute(context: { pageId: string }): void;
-    };
-  }): { start(): Promise<void> };
-};
 type AnnotationWindow = Window & {
   __AXHUB_ANNOTATION_RUNTIME__?: AnnotationRuntime;
   __AXHUB_ANNOTATION_SOURCE_DOCUMENT__?: AnnotationSource;
-  AxhubAnnotation?: AnnotationBrowser;
 };
 
 type PagePrdPayload = { pages: PagePrdRecords; source: AnnotationSource };
@@ -49,9 +38,8 @@ export function installPagePrdRuntimeBridge() {
   let baseSource: AnnotationSource | undefined;
   let directorySignature = '';
   let pageTreeSignature = '';
-  let readerLoad: Promise<void> | undefined;
+  let connectedRuntime: AnnotationRuntime | undefined;
   let pendingSelection: PagePrdConfiguration['selection'];
-  let fallback = false;
 
   const getPageId = () => parseHashPage(location.hash) ?? parseSearchPage(location.search) ?? config?.defaultPageId ?? 'home';
   const navigate = (pageId: string) => {
@@ -63,10 +51,17 @@ export function installPagePrdRuntimeBridge() {
     getCurrentPageId: getPageId,
     getMakeOrigin: () => config?.makeOrigin || '',
     workbench: true,
+    onReaderSync: () => {
+      const runtime = annotationWindow.__AXHUB_ANNOTATION_RUNTIME__;
+      if (runtime && runtime !== connectedRuntime) void update();
+    },
     onEditClosed: () => update(),
-    onSaved: () => {
-      if (config) window.parent.postMessage({ type: PAGE_PRD_SAVED, ...scope(config) }, config.makeOrigin);
-      void reload();
+    onSaved: async (entry) => {
+      const savedConfig = config;
+      const result = await reload(!entry.pageId);
+      if (savedConfig && config && savedConfig.projectId === config.projectId && savedConfig.targetPath === config.targetPath) {
+        window.parent.postMessage({ type: PAGE_PRD_SAVED, ...scope(config), result }, config.makeOrigin);
+      }
     },
   });
 
@@ -74,41 +69,12 @@ export function installPagePrdRuntimeBridge() {
     return { projectId: value.projectId, targetPath: value.targetPath };
   }
 
-  async function getRuntime(activeConfig: PagePrdConfiguration, source: AnnotationSource) {
-    if (annotationWindow.__AXHUB_ANNOTATION_RUNTIME__) return annotationWindow.__AXHUB_ANNOTATION_RUNTIME__;
-    if (!readerLoad) {
-      readerLoad = new Promise<void>((resolve, reject) => {
-        const script = document.createElement('script');
-        const url = new URL('/api/prototype-annotation/reader.js', activeConfig.makeOrigin);
-        url.searchParams.set('projectId', activeConfig.projectId);
-        script.src = url.href;
-        script.onload = () => resolve();
-        script.onerror = () => { script.remove(); reject(new Error('无法加载原生文档目录')); };
-        document.head.append(script);
-      }).catch((error) => {
-        readerLoad = undefined;
-        throw error;
-      });
-    }
-    await readerLoad;
-    if (!annotationWindow.__AXHUB_ANNOTATION_RUNTIME__) {
-      const viewer = annotationWindow.AxhubAnnotation?.createAnnotationViewer({
-        source,
-        options: {
-          getCurrentPageId: getPageId,
-          onDirectoryRoute: (node) => navigate(node.id),
-          onTargetRoute: ({ pageId }) => navigate(pageId),
-        },
-      });
-      await viewer?.start();
-      fallback = Boolean(viewer);
-    }
-    return annotationWindow.__AXHUB_ANNOTATION_RUNTIME__;
-  }
-
   function update() {
     runtimeWork = runtimeWork.then(async () => {
-      if (!config || !data) return;
+      const runtime = annotationWindow.__AXHUB_ANNOTATION_RUNTIME__;
+      if (!config || !data || !runtime) return;
+      const runtimeChanged = runtime !== connectedRuntime;
+      connectedRuntime = runtime;
       const { source, pages } = data;
       const mounted = annotationWindow.__AXHUB_ANNOTATION_SOURCE_DOCUMENT__;
       if (!baseSource || (mounted && mounted !== projectedSource && mounted.documents !== projectedSource?.documents)) {
@@ -118,9 +84,8 @@ export function installPagePrdRuntimeBridge() {
       const ordinary = source.documents?.nodes ?? baseSource.documents?.nodes ?? [];
       const { nodes, entries } = buildPagePrdDirectory(config, pages, ordinary);
       const nextSignature = JSON.stringify(nodes);
-      const runtime = await getRuntime(config, source);
-      if (runtime && (nextSignature !== directorySignature
-        || annotationWindow.__AXHUB_ANNOTATION_SOURCE_DOCUMENT__ !== projectedSource)) {
+      if (runtimeChanged || nextSignature !== directorySignature
+        || annotationWindow.__AXHUB_ANNOTATION_SOURCE_DOCUMENT__ !== projectedSource) {
         const replaced = await adapter.replaceSource(() => runtime.replaceSource({ ...baseSource, documents: { nodes } }));
         if (replaced) {
           projectedSource = annotationWindow.__AXHUB_ANNOTATION_SOURCE_DOCUMENT__;
@@ -128,16 +93,17 @@ export function installPagePrdRuntimeBridge() {
         }
       }
       adapter.update(entries);
-      if (pendingSelection && runtime) {
+      if (pendingSelection) {
         const opened = 'current' in pendingSelection
           ? adapter.openCurrent()
           : adapter.open(pendingSelection.id, pendingSelection.edit);
         if (opened) pendingSelection = undefined;
       }
     }).catch((error: unknown) => console.error('[Axhub] 页面 PRD 目录更新失败', error));
+    return runtimeWork;
   }
 
-  async function reload() {
+  async function reload(apply = true): Promise<PagePrdPayload | undefined> {
     if (!config) return;
     const sequence = ++dataRequest;
     try {
@@ -146,9 +112,11 @@ export function installPagePrdRuntimeBridge() {
       const next: PagePrdPayload = await response.json();
       if (sequence !== dataRequest) return;
       data = next;
-      adapter.refreshEditingPage(next.pages);
-      if (fallback) baseSource = next.source;
-      update();
+      if (apply) {
+        adapter.refreshEditingPage(next.pages);
+        void update();
+      }
+      return next;
     } catch (error) {
       console.error('[Axhub] 页面 PRD 加载失败', error);
     }

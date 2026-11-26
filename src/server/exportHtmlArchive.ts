@@ -20,7 +20,7 @@ import { createPrototypePagePrdStore } from './prototypePagePrds.ts';
 import { getPrototypeFaviconLink, getPrototypeTabTitle } from './prototypeTabMetadata.ts';
 import { preprocessAnnotationSourceMarkdown, resolveAnnotationMarkdownImagePlaceholders } from '../../client/vite-plugins/annotationSourceMarkdown.ts';
 import { PRD_GIT_DIR, type PrdGitLedger, type PrdGitPage } from '../common/prdGit.ts';
-import { prdGitOfflineCss, renderPrdGitHistory, renderPrdGitStandaloneDocuments } from './prdGitOffline.ts';
+import { buildPrdGitOfflineVersions, prdGitOfflineCss, renderPrdGitHistory, renderPrdGitStandaloneDocuments, renderPrdGitChangelog } from './prdGitOffline.ts';
 import type { PagePrdRecords } from '../common/pagePrdRecords.ts';
 
 /* ------------------------------------------------------------------ */
@@ -30,6 +30,7 @@ import type { PagePrdRecords } from '../common/pagePrdRecords.ts';
 const OFFLINE_REACT_FILE = 'react.production.min.js';
 const OFFLINE_REACT_DOM_FILE = 'react-dom.production.min.js';
 const OFFLINE_BOOTSTRAP_FILE = 'export-html-bootstrap.js';
+const OFFLINE_ANNOTATION_FILE = 'axhub-annotation.global.js';
 const requireFromCurrentModule = createRequire(import.meta.url);
 const currentModuleDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -200,10 +201,11 @@ function generateOfflineHtml(options: {
   reactPath: string;
   reactDomPath: string;
   bootstrapPath: string;
+  annotationPath?: string;
   cssText?: string;
   cssPath?: string;
   sourceReferenceScript?: string;
-  prdGitFallback?: boolean;
+  dockedCanvas?: boolean;
 }): string {
   const cssBlock = options.cssText?.trim()
     ? `\n  <style>\n${options.cssText}\n  </style>`
@@ -241,7 +243,30 @@ function generateOfflineHtml(options: {
       width: 100vw;
       height: 100vh;
     }
-  </style>${cssBlock}${cssLink}
+  </style>${cssBlock}${cssLink}${options.dockedCanvas ? `
+  <style>
+    [data-axhub-export-canvas] {
+      display: contents;
+    }
+    [data-axhub-export-canvas][data-active] {
+      position: fixed;
+      inset: 0 var(--axhub-export-canvas-right, 0px) 0 var(--axhub-export-canvas-left, 0px);
+      display: flex;
+      overflow: auto;
+      background: inherit;
+    }
+    [data-axhub-export-canvas][data-active]::before,
+    [data-axhub-export-canvas][data-active]::after {
+      content: '';
+      flex: 1;
+      background: #f3f4f6;
+    }
+    [data-axhub-export-canvas][data-active] > #root {
+      flex: none;
+      width: var(--axhub-export-design-width, 1440px);
+      contain: layout;
+    }
+  </style>` : ''}
 </head>
 <body>
 
@@ -254,13 +279,13 @@ function generateOfflineHtml(options: {
     })();
   </script>
 
-  <div id="root"></div>
+  ${options.dockedCanvas ? '<div data-axhub-export-canvas><div id="root"></div></div>' : '<div id="root"></div>'}
 
-  ${options.prdGitFallback ? '<a data-prd-git-fallback href="./changes.html" style="position:fixed;right:12px;bottom:12px;z-index:2147483646;padding:8px;background:white;color:#17497b;border:1px solid #ccd4dd;border-radius:5px">版本记录</a>' : ''}
   ${options.sourceReferenceScript ? `<script>${options.sourceReferenceScript}</script>\n` : ''}
   <script src="${options.reactPath}"></script>
   <script src="${options.reactDomPath}"></script>
   <script src="${options.bootstrapPath}"></script>
+  ${options.annotationPath ? `<script src="${options.annotationPath}"></script>` : ''}
 
   <script>
     function waitForBootstrap(timeoutMs) {
@@ -333,7 +358,7 @@ export interface ExportHtmlOptions {
   group: string;
   includeSource?: boolean;
   includePageDirectories?: boolean;
-  prdGit?: { ledger: PrdGitLedger; records: PagePrdRecords; targetPath: string; pages?: PrdGitPage[] };
+  prdGit?: { ledger: PrdGitLedger; records: PagePrdRecords; documents?: PagePrdRecords; targetPath: string; pages?: PrdGitPage[]; packageCommit?: string };
   mediaRoot?: string;
   reviewSubmit?: ExportHtmlReviewSubmitOptions;
 }
@@ -496,11 +521,11 @@ function collectSourceStaticFiles(projectRoot: string, sourceFile: string, prdGi
       );
     });
   if (prdGit) {
-    const { ledger } = prdGit;
+    const { schemaVersion, prototypeId, releases } = prdGit.ledger;
     sourceFiles.push(toStaticFile(
-      'source/' + PRD_GIT_DIR + '/' + ledger.prototypeId + '/git.json',
+      'source/' + PRD_GIT_DIR + '/' + prototypeId + '/git.json',
       'application/json; charset=utf-8',
-      JSON.stringify(ledger, null, 2) + '\n',
+      JSON.stringify({ schemaVersion, prototypeId, baseline: prdGit.documents ?? prdGit.records, releases }, null, 2) + '\n',
     ));
   }
   const entryPath = path.relative(sourceDir, path.resolve(sourceFile)).split(path.sep).join('/');
@@ -594,12 +619,25 @@ export async function buildExportHtmlStaticFiles(options: ExportHtmlOptions): Pr
   const shouldExternalizeCss = Buffer.byteLength(cssText, 'utf8') > INLINE_HTML_CSS_MAX_BYTES;
   const shouldInjectAnnotationSourceReference = options.includeSource === true
     && buildResult.metadata?.usesAnnotationRuntime === true;
-  const hasPrdReader = buildResult.metadata?.usesAnnotationRuntime === true;
-  const history = prdGit ? renderPrdGitHistory(prdGit.ledger.releases, prdGit.pages, prdGit.records, hasPrdReader) : undefined;
+  const annotationAsset = directories && !buildResult.metadata?.usesAnnotationRuntime
+    ? findNodeModuleFileFrom(projectRoot, path.join('@axhub', 'annotation', 'dist', 'browser', OFFLINE_ANNOTATION_FILE)) : null;
+  const annotationSourcePath = path.join(prototypeDir, 'annotation-source.json');
+  const annotationSource = annotationAsset && fs.existsSync(annotationSourcePath)
+    ? preprocessAnnotationSourceMarkdown({ projectRoot, sourceFilePath: annotationSourcePath,
+      source: JSON.parse(fs.readFileSync(annotationSourcePath, 'utf8').replace(/^\uFEFF/u, '')), mode: 'build' }).source
+    : undefined;
+  const documents = prdGit?.documents ?? prdGit?.records;
+  const review = prdGit && documents ? {
+    ...prdGit, documents, versions: buildPrdGitOfflineVersions(prdGit.ledger.releases, documents, prdGit.packageCommit),
+  } : undefined;
+  const history = review ? renderPrdGitHistory(review.ledger.releases, review.pages, review.documents, review.versions, review.packageCommit) : undefined;
   const runtimeGlobalScript = [
-    history ? 'window.__AXHUB_PRD_GIT__='
-      + JSON.stringify({ history, css: prdGitOfflineCss }).replace(/</gu, '\\u003c') + ';' : '',
+    history && review ? 'window.__AXHUB_PRD_GIT__='
+      + JSON.stringify({ history, css: prdGitOfflineCss, versions: review.versions })
+        .replace(/</gu, '\\u003c') + ';' : '',
     options.reviewSubmit ? createReviewSubmitScript(options.reviewSubmit) : '',
+    annotationSource ? 'window.__AXHUB_EXPORT_ANNOTATION_SOURCE__='
+      + rewriteMediaUrlsForOffline(JSON.stringify(annotationSource)).replace(/</gu, '\\u003c') + ';' : '',
     shouldInjectAnnotationSourceReference
       ? 'window.__AXHUB_ANNOTATION_SOURCE_REFERENCE__={root:"source",manifest:"source/manifest.json"};'
       : '',
@@ -612,10 +650,11 @@ export async function buildExportHtmlStaticFiles(options: ExportHtmlOptions): Pr
     reactPath: `./assets/${OFFLINE_REACT_FILE}`,
     reactDomPath: `./assets/${OFFLINE_REACT_DOM_FILE}`,
     bootstrapPath: `./assets/${OFFLINE_BOOTSTRAP_FILE}`,
+    annotationPath: annotationAsset ? `./assets/${OFFLINE_ANNOTATION_FILE}` : undefined,
     cssText: shouldExternalizeCss ? '' : cssText,
     cssPath: shouldExternalizeCss ? './index.css' : undefined,
     sourceReferenceScript: runtimeGlobalScript || undefined,
-    prdGitFallback: Boolean(history),
+    dockedCanvas: Boolean(directories && (buildResult.metadata?.usesAnnotationRuntime || annotationAsset)),
   });
 
   const files: ExportHtmlStaticFile[] = [
@@ -625,18 +664,25 @@ export async function buildExportHtmlStaticFiles(options: ExportHtmlOptions): Pr
     toStaticFile(`assets/${OFFLINE_REACT_DOM_FILE}`, 'application/javascript; charset=utf-8', fs.readFileSync(reactDomUmdPath)),
     toStaticFile(`assets/${OFFLINE_BOOTSTRAP_FILE}`, 'application/javascript; charset=utf-8', getOfflineBootstrapScript()),
   ];
+  if (annotationAsset) {
+    files.push(toStaticFile(`assets/${OFFLINE_ANNOTATION_FILE}`, 'application/javascript; charset=utf-8', fs.readFileSync(annotationAsset)));
+  }
   if (shouldExternalizeCss) {
     files.push(toStaticFile('index.css', 'text/css; charset=utf-8', cssText));
   }
   files.push(...extractedCss.files);
-  if (history && prdGit) {
-    const standaloneDocuments = renderPrdGitStandaloneDocuments(prdGit.ledger.releases, prdGit.pages, prdGit.records, hasPrdReader);
+  if (history && review) {
+    const { ledger, pages, documents, versions, packageCommit } = review;
+    const standaloneDocuments = renderPrdGitStandaloneDocuments(ledger.releases, pages, documents, versions);
     const page = '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
       + '<title>版本记录</title><style>' + prdGitOfflineCss + '</style><main data-prd-git-panel style="max-width:800px;margin:1rem auto;padding:1rem">'
       + '<a href="./index.html">返回原型</a>' + standaloneDocuments + '<h1 id="prd-git-history">版本记录</h1>' + history + '</main></html>';
     files.push(toStaticFile('changes.html', 'text/html; charset=utf-8', page));
+    if (packageCommit || ledger.releases.at(-1)?.commitHash) {
+      files.push(toStaticFile('changes.md', 'text/markdown; charset=utf-8', renderPrdGitChangelog(ledger.releases, packageCommit)));
+    }
     if (!options.includeSource) {
-      files.push(toStaticFile('prd-git.json', 'application/json; charset=utf-8', JSON.stringify(prdGit.ledger.releases, null, 2) + '\n'));
+      files.push(toStaticFile('prd-git.json', 'application/json; charset=utf-8', JSON.stringify(ledger.releases, null, 2) + '\n'));
     }
   }
 

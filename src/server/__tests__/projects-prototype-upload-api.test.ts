@@ -735,6 +735,58 @@ describe('make-server project prototype upload APIs', () => {
     }
   });
 
+  it('enables native annotation for a completed Make prototype and leaves discovered prototypes for manual enable', async () => {
+    const projectRoot = createTempRoot();
+    const prototypesDir = path.join(projectRoot, 'src/prototypes');
+    const projectId = 'prototype-default-annotation';
+    fs.mkdirSync(prototypesDir, { recursive: true });
+    writeProjectMetadata(projectRoot, {
+      project: { id: projectId, name: 'Prototype Default Annotation' },
+      resourceWriteTargets: {
+        prototypes: { path: 'src/prototypes' },
+      },
+    });
+    const server = await startTestServer(projectRoot);
+    const entry = 'export default function Demo() { return <main>Ready</main>; }\n';
+    const generatedDir = path.join(prototypesDir, 'untitled');
+    const importedDir = path.join(prototypesDir, 'external');
+
+    try {
+      await registerProject(server.origin, projectRoot, projectId, 'Prototype Default Annotation');
+      const request = (pathname: string, init?: RequestInit) => (
+        fetch(scopeProjectApiUrl(projectRoot, `${server.origin}${pathname}`), init)
+      );
+      expect((await request('/api/prototypes/create-placeholder', { method: 'POST' })).status).toBe(201);
+      expect((await request('/api/prototypes/untitled/start-generation', { method: 'POST' })).status).toBe(200);
+      expect(fs.existsSync(path.join(generatedDir, 'annotation-source.json'))).toBe(false);
+
+      fs.writeFileSync(path.join(generatedDir, 'index.tsx'), entry);
+      fs.mkdirSync(importedDir);
+      fs.writeFileSync(path.join(importedDir, 'index.tsx'), entry);
+      expect((await request(`/api/projects/${projectId}/resources`)).status).toBe(200);
+
+      const generatedIndexPath = path.join(generatedDir, 'index.tsx');
+      const generatedIndex = fs.readFileSync(generatedIndexPath, 'utf8');
+      expect(generatedIndex).toContain('<AnnotationViewer');
+      expect(generatedIndex).toContain('emptyWhenNoData: true');
+      const status = await request('/api/prototype-annotation?targetPath=prototypes/untitled');
+      expect(await status.json()).toMatchObject({ enabled: true, exists: true });
+      expect(fs.readFileSync(path.join(importedDir, 'index.tsx'), 'utf8')).toBe(entry);
+      expect(fs.existsSync(path.join(importedDir, 'annotation-source.json'))).toBe(false);
+
+      expect((await request(`/api/projects/${projectId}/resources`)).status).toBe(200);
+      expect(fs.readFileSync(generatedIndexPath, 'utf8')).toBe(generatedIndex);
+      const manual = await request('/api/prototype-annotation/enable', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetPath: 'prototypes/external' }),
+      });
+      expect(await manual.json()).toMatchObject({ enabled: true, changedIndex: true });
+    } finally {
+      await server.close();
+    }
+  });
+
   it('rejects unsafe prototype folder upload relative paths before writing files', async () => {
     const projectRoot = createTempRoot();
     writeProjectMetadata(projectRoot, {

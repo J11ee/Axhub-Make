@@ -81,6 +81,7 @@ import PrototypeVersionPopover from '../PrototypeVersionPopover';
 import ResponsiveSidebarTriggerButton from '../sidebar/ResponsiveSidebarTriggerButton';
 import { useSmoothedAnnotationSaveStatus } from './useSmoothedAnnotationSaveStatus';
 import DocumentManagementDialog from './DocumentManagementDialog';
+import PagePrdPromptDialog from './PagePrdPromptDialog';
 import PrdGitDialog, { getPrdGitAvailable, type PrdGitMode } from './PrdGitDialog';
 import { buildIndexDeepLinkUrl } from '../../app/index-page/resourceDeepLink';
 import type { PagePrdManagementProps } from './PagePrdManagement';
@@ -459,6 +460,8 @@ export default function PresentationToolbar({
     const [documentManagementOpen, setDocumentManagementOpen] = React.useState(false);
     const [prdGitAvailability, setPrdGitAvailability] = React.useState<{ key: string; enabled: boolean }>();
     const [prdGitDialog, setPrdGitDialog] = React.useState<{ key: string; mode: PrdGitMode }>();
+    const [pagePrdPromptKey, setPagePrdPromptKey] = React.useState<string>();
+    const pagePrdPromptScope = pagePrdManagement && JSON.stringify(pagePrdManagement.scope);
     const prdGitKey = activeProjectId && currentPublishResourcePath
         ? JSON.stringify([activeProjectId, currentPublishResourcePath]) : '';
     React.useEffect(() => {
@@ -1866,6 +1869,10 @@ export default function PresentationToolbar({
                         <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
                             onClick={() => setPrdGitDialog({ key: prdGitKey, mode: { kind: 'history' } })}>版本记录</Button>
                     ) : null}
+                    {pagePrdManagement?.pages.length && isPreviewContent && !prototypeAnnotationSessionActive && !isQuickEditActive ? (
+                        <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
+                            onClick={() => setPagePrdPromptKey(pagePrdPromptScope)}>需求编写</Button>
+                    ) : null}
                 </div>
             </div>
 
@@ -1914,6 +1921,10 @@ export default function PresentationToolbar({
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
+            {pagePrdManagement && pagePrdPromptKey === pagePrdPromptScope ? (
+                <PagePrdPromptDialog key={pagePrdPromptScope} scope={pagePrdManagement.scope}
+                    pages={pagePrdManagement.pages} onClose={() => setPagePrdPromptKey(undefined)} />
+            ) : null}
             {activeProjectId && selectedItem && prdGitDialog?.key === prdGitKey ? (
                 <PrdGitDialog key={prdGitKey} projectId={activeProjectId} targetPath={currentPublishResourcePath}
                     pages={selectedItem.pages}
@@ -1926,7 +1937,19 @@ export default function PresentationToolbar({
                 open={documentManagementOpen}
                 onOpenChange={setDocumentManagementOpen}
                 tree={annotationDocuments}
-                pagePrds={pagePrdManagement}
+                pagePrds={pagePrdManagement && {
+                    ...pagePrdManagement,
+                    onOpen: async (id, edit) => {
+                        const enabled = prototypeAnnotationEnabled
+                            || await handleCheckPrototypeAnnotationEnabled();
+                        if (enabled === true) {
+                            pagePrdManagement.onOpen(id, edit);
+                        } else if (enabled === false) {
+                            setDocumentManagementOpen(false);
+                            setAnnotationEnableDialogOpen(true);
+                        }
+                    },
+                }}
                 loading={annotationDocumentsLoading}
                 onTreeChange={(nextTree) => handlePrototypeAnnotationDocumentTreeChange?.(nextTree)}
                 onTreePersist={(nextTree) => handlePersistPrototypeAnnotationDocumentTree?.(nextTree)}

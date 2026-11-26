@@ -40,7 +40,10 @@ describe('make-server project legacy compatibility APIs', () => {
     const sourceDir = path.join(projectRoot, 'src/prototypes/sales-orders');
     const sourceFile = path.join(sourceDir, 'index.tsx');
     fs.mkdirSync(sourceDir, { recursive: true });
-    fs.writeFileSync(sourceFile, 'export default function Orders() { return null; }');
+    const sourceCode = 'export default function Orders() { return <main>订单</main>; }';
+    fs.writeFileSync(sourceFile, sourceCode);
+    writeJson(path.join(sourceDir, '.prd-git/sales-orders/git.json'), { releases: [] });
+    writeJson(path.join(sourceDir, 'nested/.git/fixture.json'), {});
     const routes = 'export const pageTree = [{ title: "业务", children: [{ title: "订单", children: ["details", "list"] }] }];';
     fs.writeFileSync(path.join(sourceDir, 'routes.ts'), routes);
     const docsDir = path.join(projectRoot, 'src/resources');
@@ -82,6 +85,14 @@ describe('make-server project legacy compatibility APIs', () => {
       expect(await response.json()).toEqual({ id: 'sales-orders-copy', title: '订单（副本）' });
       const targetDir = path.join(projectRoot, 'src/prototypes/sales-orders-copy');
       expect(fs.readFileSync(path.join(targetDir, 'routes.ts'), 'utf8')).toBe(routes);
+      expect(fs.existsSync(path.join(targetDir, '.prd-git'))).toBe(false);
+      expect(fs.existsSync(path.join(targetDir, 'nested/.git'))).toBe(false);
+      const annotationStatus = (id: string) => fetch(scopeProjectApiUrl(
+        projectRoot, `${server.origin}/api/prototype-annotation?targetPath=prototypes/${id}`,
+      ));
+      expect(await (await annotationStatus('sales-orders-copy')).json()).toMatchObject({ enabled: true });
+      expect(await (await annotationStatus('sales-orders')).json()).toMatchObject({ enabled: false });
+      expect(fs.readFileSync(sourceFile, 'utf8')).toBe(sourceCode);
       const metadata = createProjectMetadataStore(projectRoot).getMetadata();
       expect(metadata.resources.prototypes.find(({ id }) => id === 'sales-orders-copy')).toMatchObject({
         clientUrl: '/prototypes/sales-orders-copy',
@@ -102,7 +113,17 @@ describe('make-server project legacy compatibility APIs', () => {
       copy.save('list', '# 副本列表');
       expect(original.read('details').content).toBe('# 详情\n![图](图.png)\n');
       expect(original.read('list').content).toBe('# 列表');
+      const enable = await fetch(scopeProjectApiUrl(projectRoot, `${server.origin}/api/prototype-annotation/enable`), {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
+          targetPath: 'prototypes/sales-orders', pages: [{ id: 'details', title: '详情' }],
+        }),
+      });
+      expect(enable.status).toBe(200);
+      const annotationFile = path.join(sourceDir, 'annotation-source.json');
+      const annotation = fs.readFileSync(annotationFile, 'utf8');
       expect(await (await duplicate()).json()).toEqual({ id: 'sales-orders-copy2', title: '订单（副本 2）' });
+      expect(await (await annotationStatus('sales-orders-copy2')).json()).toMatchObject({ enabled: true });
+      expect(fs.readFileSync(path.join(projectRoot, 'src/prototypes/sales-orders-copy2/annotation-source.json'), 'utf8')).toBe(annotation);
       expect(fs.existsSync(path.join(otherRoot, 'src/prototypes/sales-orders-copy'))).toBe(false);
 
       await fs.promises.unlink(path.join(docsDir, 'details.md'));
@@ -120,6 +141,12 @@ describe('make-server project legacy compatibility APIs', () => {
       expect(fs.existsSync(path.join(projectRoot, 'src/prototypes/sales-orders-copy3'))).toBe(false);
       expect(createProjectMetadataStore(projectRoot).getMetadata().resources.prototypes.map(({ id }) => id))
         .not.toContain('sales-orders-copy3');
+      fs.unlinkSync(conflictingPath);
+      fs.unlinkSync(annotationFile);
+      fs.writeFileSync(sourceFile, 'export default function Orders() { return null; }');
+      const unsupported = await duplicate();
+      expect(unsupported.status).toBe(201);
+      expect(await unsupported.json()).toEqual({ id: 'sales-orders-copy3', title: '订单（副本 3）', annotationEnabled: false });
     } finally {
       await server.close();
     }

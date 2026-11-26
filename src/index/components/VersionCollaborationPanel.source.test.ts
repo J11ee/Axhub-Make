@@ -70,22 +70,22 @@ describe('version collaboration source contracts', () => {
     expect(source).not.toContain('没有需要推送的内容 — 已是最新');
   });
 
-  it('restores AI-generated version notes in the compact commit editor', () => {
+  it('copies the source inspection prompt in both version panels', () => {
     const source = readSource('VersionManager.tsx');
-    expect(source).toContain("import { generateGitCommitMessage } from '../domains/ai-generation/gitCommitMessageGeneration';");
-    expect(source).toContain('const [generatingCommitMessage, setGeneratingCommitMessage] = useState(false);');
-    expect(source).toContain('const handleGenerateCommitMessage = async () =>');
-    expect(source).toContain('const generatedMessage = await generateGitCommitMessage({');
+    const workspaceSource = readSource('VersionCollaborationPanel.tsx');
+    for (const panelSource of [source, workspaceSource]) {
+      expect(panelSource).toContain('const prompt = buildGitCommitClipboardPrompt({');
+      expect(panelSource).toContain('currentMessage: commitMessage');
+      expect(panelSource).toContain('await copyToClipboard(prompt)');
+      expect(panelSource).toContain('onClick={() => void handleCopyCommitPrompt()}');
+      expect(panelSource).toContain('aria-label="复制版本记录提示词"');
+    }
     expect(source).toContain("scope: isProjectScope ? 'workspace' : 'prototype'");
     expect(source).toContain('status: workspaceStatus');
     expect(source).toContain("targetName: String(item?.displayName || item?.title || item?.name || '').trim()");
-    expect(source).toContain('targetPath,');
-    expect(source).toContain('currentMessage: commitMessage');
-    expect(source).toContain('setCommitMessage(generatedMessage);');
-    expect(source).toContain('onClick={() => void handleGenerateCommitMessage()}');
-    expect(source).toContain('disabled={isBusy || generatingCommitMessage}');
-    expect(source).toContain('aria-label="AI生成版本记录"');
-    expect(source).toContain('<TooltipContent side="top">AI生成版本记录</TooltipContent>');
+    expect(workspaceSource).toContain("scope: 'workspace',\n                status,");
+    expect(source).toContain('disabled={isBusy || copyingCommitPrompt}');
+    expect(source).toContain('<TooltipContent side="top">复制版本记录提示词</TooltipContent>');
     expect(source).toContain('<Sparkles className="h-3.5 w-3.5" />');
     expect(source).toContain('className="flex items-center justify-end gap-1.5 pt-2"');
     expect(source).not.toContain('absolute right-1.5 top-1.5 h-7 w-7');
@@ -125,6 +125,7 @@ describe('version collaboration source contracts', () => {
     expect(source).toContain('previewReady?: boolean;');
     expect(source).toContain('data.commits.filter((commit: CommitItem) => commit.hasPrototype !== false)');
     expect(source).toContain("import { probeGitVersionEntry } from './gitVersionPreview';");
+    expect(source).toContain('if (commit.previewReady !== undefined) return commit;');
     expect(source).toContain('previewReady: Boolean(commit.prototypeUrl) && await probeGitVersionEntry({');
     expect(source).toContain('const [viewingPrototypeId, setViewingPrototypeId] = useState<string | null>(null);');
     expect(source).toContain('const handleViewPrototype = async (commit: CommitItem) =>');

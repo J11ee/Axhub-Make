@@ -136,6 +136,7 @@ export function createPagePrdLayout(onExportOpenCurrent?: (closeDirectory: boole
   const style = document.createElement('style');
   style.textContent = onExportOpenCurrent ? dockCss + exportCss : dockCss;
   const rightToolbar = onExportOpenCurrent ? document.createElement('div') : null;
+  const canvas = onExportOpenCurrent ? document.querySelector<HTMLElement>('[data-axhub-export-canvas]') : null;
   if (rightToolbar) rightToolbar.className = 'axhub-annotation-edge-toolbar axhub-export-prd-toolbar';
   let currentShadow: ShadowRoot | undefined;
   let pagePanel: HTMLElement | null = null;
@@ -234,6 +235,18 @@ export function createPagePrdLayout(onExportOpenCurrent?: (closeDirectory: boole
     host.toggleAttribute('data-axhub-prd-docked', docked);
     host.toggleAttribute('data-axhub-prd-two-panes', docked && Boolean(reader && (pagePanel || docsPanel)));
     const bodyStyle = document.body.style;
+    if (canvas) {
+      canvas.style.setProperty('--axhub-export-canvas-left', `${pageWidth}px`);
+      canvas.style.setProperty('--axhub-export-canvas-right', `${readerWidth + (docsPanel?.offsetWidth ?? 0)}px`);
+      if (bodyStyle.width) canvas.style.setProperty('--axhub-export-design-width', bodyStyle.width);
+      else canvas.style.removeProperty('--axhub-export-design-width');
+      // The export canvas scrolls at design size. A transform on body would also move its viewport.
+      if (bodyStyle.transform && bodyStyle.transform !== 'none') {
+        bodyStyle.setProperty('transform', 'none', 'important');
+      }
+      canvas.toggleAttribute('data-active', true);
+      return;
+    }
     const currentTransform = bodyStyle.transform;
     if (currentTransform !== adjustedTransform) originalTransform = currentTransform;
     if (onExportOpenCurrent) document.body.toggleAttribute('data-axhub-export-panel-fit', Boolean(originalTransform));
@@ -316,6 +329,7 @@ export function createPagePrdLayout(onExportOpenCurrent?: (closeDirectory: boole
       body.disconnect();
       resize.disconnect();
       style.remove();
+      canvas?.removeAttribute('data-active');
     },
   };
 }

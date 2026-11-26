@@ -12,7 +12,7 @@ import {
   startTestServer,
   writeProjectMetadata,
 } from './projects-api.helpers';
-import { handleGitApi } from '../managementApi.git.ts';
+import { execGit, handleGitApi } from '../managementApi.git.ts';
 
 const GIT_INTEGRATION_TIMEOUT_MS = 15_000;
 
@@ -105,6 +105,7 @@ describe('make-server project git APIs', () => {
       const historyVersionId = history.commits[0].hash.slice(0, 8);
       const historyPrototypeUrl = `/prototypes/home?projectId=git-client&gitVersion=${historyVersionId}&gitPath=src%2Fprototypes%2Fhome`;
       expect(history.commits[0].prototypeUrl).toBe(historyPrototypeUrl);
+      expect(history.commits[0].previewReady).toBe(false);
 
       const versionEntryUrl = `${server.origin}/api/git/version-file/${historyVersionId}/prototypes/home/index.tsx?projectId=git-client`;
       expect((await fetch(versionEntryUrl)).status).toBe(404);
@@ -133,6 +134,12 @@ describe('make-server project git APIs', () => {
       expect(version.body.prototypeUrl).not.toContain('/api/git/version-file/');
       expect(version.body.prototypeUrl).not.toContain('/index.tsx');
       expect((await fetch(versionEntryUrl)).status).toBe(200);
+      const preparedHistory = await fetch(scopeProjectApiUrl(projectRoot, `${server.origin}/api/git/history?path=${encodeURIComponent('prototypes/home')}`))
+        .then((response) => response.json());
+      expect(preparedHistory.commits[0]).toMatchObject({
+        hash: history.commits[0].hash,
+        previewReady: true,
+      });
 
       const missingMessage = await fetch(scopeProjectApiUrl(projectRoot, `${server.origin}/api/git/commit`), {
         method: 'POST',
@@ -787,10 +794,12 @@ describe('make-server project git APIs', () => {
       const aboutStatus = await fetch(scopeProjectApiUrl(projectRoot, `${server.origin}/api/git/workspace/status?path=${encodeURIComponent('prototypes/about')}`))
         .then(async (response) => ({ status: response.status, body: await response.json() }));
       expect(homeStatus.body).toMatchObject({
+        gitScopePath: 'src/prototypes/home',
         hasChanges: false,
         changedFilesCount: 0,
       });
       expect(aboutStatus.body).toMatchObject({
+        gitScopePath: 'src/prototypes/about',
         hasChanges: true,
         changedFilesCount: 1,
       });
@@ -1230,7 +1239,9 @@ describe('make-server project git APIs', () => {
     });
     fs.mkdirSync(path.join(projectRoot, 'src', 'prototypes', 'home'), { recursive: true });
     fs.writeFileSync(path.join(projectRoot, 'src', 'prototypes', 'home', 'index.tsx'), 'export default function Home() { return null; }\n', 'utf8');
-    const server = await startTestServer(projectRoot);
+    const commandExecutor = vi.fn((_command: string, args: string[], options: { cwd: string }) =>
+      execGit(args, options.cwd));
+    const server = await startTestServer(projectRoot, { gitWorkspaceCommandExecutor: commandExecutor });
 
     try {
       await registerProject(server.origin, projectRoot, 'workspace-actions', 'Workspace Actions');
@@ -1244,6 +1255,7 @@ describe('make-server project git APIs', () => {
       expect(init.body).toMatchObject({ success: true, initialized: true });
 
       fs.writeFileSync(path.join(projectRoot, 'src', 'prototypes', 'home', 'index.tsx'), 'export default function Home() { return "v2"; }\n', 'utf8');
+      commandExecutor.mockClear();
       const committed = await fetch(scopeProjectApiUrl(projectRoot, `${server.origin}/api/git/workspace/commit`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1251,6 +1263,10 @@ describe('make-server project git APIs', () => {
       }).then(async (response) => ({ status: response.status, body: await response.json() }));
       expect(committed.status).toBe(200);
       expect(committed.body).toMatchObject({ success: true });
+      const commitCommands = commandExecutor.mock.calls.map(([, [operation]]) => operation);
+      expect(commitCommands).toContain('commit');
+      expect(commitCommands).not.toContain('branch');
+      expect(commitCommands).not.toContain('remote');
 
       const remote = await fetch(scopeProjectApiUrl(projectRoot, `${server.origin}/api/git/workspace/remote`), {
         method: 'POST',

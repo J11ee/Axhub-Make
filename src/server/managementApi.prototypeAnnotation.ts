@@ -10,7 +10,7 @@ import {
   preprocessAnnotationSourceMarkdown,
   resolveAnnotationMarkdownPath,
 } from '../../client/vite-plugins/annotationSourceMarkdown.ts';
-import { readJsonBody, sendCorsJson, sendCorsPreflight, sendFile } from './http.ts';
+import { readJsonBody, sendCorsJson, sendCorsPreflight } from './http.ts';
 import { createPrototypePagePrdStore } from './prototypePagePrds.ts';
 
 const ANNOTATION_SOURCE_FILE_NAME = 'annotation-source.json';
@@ -581,22 +581,42 @@ function injectAnnotationViewer(indexSource: string, pageId: string): string {
   return `${indexSource.slice(0, span.start)}${replacement}${indexSource.slice(span.end)}`;
 }
 
-function ensureAnnotationViewerIntegration(
+function buildAnnotationViewerIndex(
   resolved: Extract<ResolveResult, { ok: true }>,
   source: AnnotationSourceDocument,
-): boolean {
+): string | undefined {
   if (!fs.existsSync(resolved.indexFilePath)) {
     throw new Error('Prototype entry index.tsx not found');
   }
 
   const indexSource = fs.readFileSync(resolved.indexFilePath, 'utf8');
   if (hasExplicitAnnotationViewerIntegration(indexSource)) {
-    return false;
+    return;
   }
 
   const pageId = normalizePrototypePageId(source.data.pageId) || resolved.prototypeId;
-  const nextSource = ensureAnnotationImports(injectAnnotationViewer(indexSource, pageId));
-  fs.writeFileSync(resolved.indexFilePath, nextSource, 'utf8');
+  return ensureAnnotationImports(injectAnnotationViewer(indexSource, pageId));
+}
+
+function enablePrototypeAnnotation(
+  resolved: Extract<ResolveResult, { ok: true }>,
+  pages: PrototypeAnnotationPage[],
+) {
+  const source = fillPageDirectory(readAnnotationSource(resolved), pages);
+  const nextIndex = buildAnnotationViewerIndex(resolved, source);
+  writeAnnotationSource(resolved, source);
+  if (nextIndex !== undefined) fs.writeFileSync(resolved.indexFilePath, nextIndex, 'utf8');
+  return { source, changedIndex: nextIndex !== undefined };
+}
+
+export function enableAnnotationForCompletedPrototype(
+  projectRoot: string,
+  metadata: ProjectMetadata,
+  prototypeId: string,
+): boolean {
+  const resolved = resolvePrototypeAnnotationPath(projectRoot, `prototypes/${prototypeId}`, metadata);
+  if (!resolved.ok) return false;
+  if (!isEnabled(resolved)) enablePrototypeAnnotation(resolved, []);
   return true;
 }
 
@@ -966,17 +986,10 @@ export function handlePrototypeAnnotationApi(
   const isNodeRoute = url.pathname === '/api/prototype-annotation/node';
   const isDocumentsRoute = url.pathname === '/api/prototype-annotation/documents';
   const isPagePrdRoute = url.pathname === '/api/prototype-annotation/page-prd';
-  const isReaderRoute = url.pathname === '/api/prototype-annotation/reader.js';
-  if (!isStatusRoute && !isEnableRoute && !isNodeRoute && !isDocumentsRoute && !isPagePrdRoute && !isReaderRoute) return false;
+  if (!isStatusRoute && !isEnableRoute && !isNodeRoute && !isDocumentsRoute && !isPagePrdRoute) return false;
 
   if (req.method === 'OPTIONS') {
     sendCorsPreflight(res);
-    return true;
-  }
-
-  if (isReaderRoute && req.method === 'GET') {
-    const asset = path.join(context.project.root, 'node_modules', '@axhub', 'annotation', 'dist', 'browser', 'axhub-annotation.global.js');
-    if (!sendFile(res, asset)) sendCorsJson(res, { error: 'Annotation runtime not installed in this project' }, { status: 404 });
     return true;
   }
 
@@ -1043,9 +1056,7 @@ export function handlePrototypeAnnotationApi(
         const pages = normalizePrototypeAnnotationPages(
           body && typeof body === 'object' ? (body as { pages?: unknown }).pages : undefined,
         );
-        const source = fillPageDirectory(readAnnotationSource(resolved), pages);
-        writeAnnotationSource(resolved, source);
-        const changedIndex = ensureAnnotationViewerIntegration(resolved, source);
+        const { source, changedIndex } = enablePrototypeAnnotation(resolved, pages);
         sendCorsJson(res, {
           ok: true,
           enabled: isEnabled(resolved),

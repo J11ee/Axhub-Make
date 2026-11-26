@@ -1,9 +1,12 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
 import {
-  PRD_GIT_API, groupPrdGitChanges, prdGitChangeLabels, prdGitChangePreview, prdGitChangeTitle, prdGitPageTitles, prdGitReleaseInfo,
-  type PrdFragment, type PrdGitChange, type PrdGitDraft, type PrdGitHistory, type PrdGitPage,
+  FREE_PRD_PREFIX, PRD_GIT_API, groupPrdGitChanges, groupPrdGitTopics, prdGitChangeLabels, prdGitChangePreview, prdGitChangeTitle, prdGitPageTitles, prdGitReleaseInfo,
+  type PrdFragment, type PrdGitChange, type PrdGitDraft, type PrdGitHistory, type PrdGitPage, type PrdGitRelease,
 } from '../../../common/prdGit';
 import { documentContentUrl } from '../../../common/pagePrd';
 import { withProjectScope } from '../../services/projectScope';
@@ -11,6 +14,7 @@ import { copyToClipboard } from '../../utils/clipboard';
 import { buildSpecTemplatePreviewUrl } from '../../utils/markdownPreview';
 
 export type PrdGitMode = { kind: 'history' } | { kind: 'export'; includeSource: boolean };
+type PublishMode = 'direct' | 'summary';
 
 function urlFor(projectId: string, path: string, action: string, extra?: Record<string, string>) {
   return withProjectScope(PRD_GIT_API + '?' + new URLSearchParams({ path, action, ...extra }), { projectId });
@@ -48,23 +52,46 @@ function Fragment({ caption, value }: { caption: string; value: PrdFragment }) {
 
 const changeStyle = { add: 'bg-green-50 border-green-600', modify: 'bg-amber-50 border-amber-600', remove: 'bg-red-50 border-red-600' };
 
-function ChangeList({ groups, descriptions, onEdit, pageTitle, pageActions, beforeLabel = '变更前原文', afterLabel = '变更后原文' }: {
+function ChangeList({ groups, descriptions, topics, prototypeChanges = [], pageTitle, pageActions, beforeLabel = '变更前原文', afterLabel = '变更后原文' }: {
   groups: Map<string, PrdGitChange[]>;
   descriptions: Record<string, string>;
-  onEdit?: (id: string, value: string) => void;
+  topics?: ReturnType<typeof groupPrdGitTopics>;
+  prototypeChanges?: PrdGitRelease['prototypeChanges'];
   pageTitle: (pageId: string) => string;
   pageActions?: (pageId: string) => ReactNode;
   beforeLabel?: string;
   afterLabel?: string;
 }) {
-  return <div className="space-y-2">{[...groups].map(([pageId, items]) => <section key={pageId} className="rounded-md border p-3">
-    <h4 className="font-medium">{pageTitle(pageId)} · {items.length} 项</h4>
+  const prototypes = new Map(prototypeChanges.map((item) => [item.pageId, item]));
+  const ids = new Set([...prototypes.keys(), ...groups.keys()]);
+  const original = (change: PrdGitChange) => <>
+    <p className="mt-2 break-all text-xs text-slate-600">{change.location}</p>
+    {change.before && <Fragment caption={beforeLabel} value={change.before} />}
+    {change.after && <Fragment caption={afterLabel} value={change.after} />}
+  </>;
+  return <div className="space-y-2">{[...ids].map((pageId) => {
+    const prototype = prototypes.get(pageId);
+    const items = groups.get(pageId) ?? [];
+    const pageTopics = topics?.get(pageId);
+    return <section key={pageId} className="rounded-md border p-3">
+    <h4 className="font-medium">{pageId.startsWith(FREE_PRD_PREFIX) && '自由需求 · '}{prototype?.title || pageTitle(pageId)}</h4>
     {pageActions?.(pageId)}
-    {items.map((change) => <div key={change.id} className={'my-2 rounded border-b-2 px-3 py-2 text-slate-900 ' + changeStyle[change.kind]}>
+    {prototype && <div className="mt-2 text-sm"><strong>原型</strong>
+      <p>{{ add: '新增页面', edit: '修改页面', rename: '页面改名', remove: '移除页面' }[prototype.kind]}{prototype.description && ' · ' + prototype.description}</p>
+    </div>}
+    {items.length > 0 && !pageId.startsWith(FREE_PRD_PREFIX) && <strong className="mt-2 block text-sm">页面需求</strong>}
+    {pageTopics ? pageTopics.map(({ description, changes, kind }) => <article key={changes[0].id}
+      className={'my-2 rounded border-b-2 px-3 py-2 text-slate-900 ' + (kind ? changeStyle[kind] : 'bg-slate-50 border-slate-400')}>
+      <p className="break-words text-sm font-medium">{description}</p>
+      <details className="mt-1 text-sm">
+        <summary className="cursor-pointer rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">展开原文与定位</summary>
+        <div className="divide-y divide-slate-200">{changes.map((change) => <div key={change.id} className="py-1">{original(change)}</div>)}</div>
+      </details>
+    </article>) : items.map((change) => <div key={change.id} className={'my-2 rounded border-b-2 px-3 py-2 text-slate-900 ' + changeStyle[change.kind]}>
       <div className="flex flex-wrap items-center gap-2 font-medium">
         <span className="break-all">{prdGitChangeTitle(change)}</span><span className="rounded-full border border-current px-1.5 text-xs">{prdGitChangeLabels[change.kind]}</span>
       </div>
-      {!onEdit && descriptions[change.id] && <p className="mt-2 whitespace-pre-wrap break-words text-sm">{descriptions[change.id]}</p>}
+      {descriptions[change.id] && <p className="mt-2 whitespace-pre-wrap break-words text-sm">{descriptions[change.id]}</p>}
       <div className={change.before && change.after ? 'my-2 grid gap-2 sm:grid-cols-2' : 'my-2'}>
         {([[beforeLabel, change.before, change.after], [afterLabel, change.after, change.before]] as const)
           .map(([label, value, other]) => value && <div key={label} className="min-w-0 rounded bg-white/70 px-2 py-1.5 text-sm break-words">
@@ -73,16 +100,11 @@ function ChangeList({ groups, descriptions, onEdit, pageTitle, pageActions, befo
       </div>
       <details className="text-sm">
         <summary className="cursor-pointer rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">展开原文与定位</summary>
-        <p className="mt-2 break-all text-xs text-slate-600">{change.location}</p>
-        {change.before && <Fragment caption={beforeLabel} value={change.before} />}
-        {change.after && <Fragment caption={afterLabel} value={change.after} />}
+        {original(change)}
       </details>
-      {onEdit ? <label className="mt-2 block text-xs">变更简述
-        <textarea className="mt-1 w-full rounded border bg-background p-2 text-foreground" rows={2} maxLength={2000}
-          value={descriptions[change.id] ?? ''} onChange={(event) => onEdit(change.id, event.target.value)} />
-      </label> : null}
     </div>)}
-  </section>)}</div>;
+  </section>;
+  })}</div>;
 }
 
 export default function PrdGitDialog({ projectId, targetPath, mode, onClose, pages, pageHref }: {
@@ -95,25 +117,37 @@ export default function PrdGitDialog({ projectId, targetPath, mode, onClose, pag
 }) {
   const [history, setHistory] = useState<PrdGitHistory>();
   const [draft, setDraft] = useState<PrdGitDraft>();
+  const [directDraft, setDirectDraft] = useState<PrdGitDraft>();
+  const [summaryDialogOpen, setSummaryDialogOpen] = useState(false);
   const [summary, setSummary] = useState('');
-  const [descriptions, setDescriptions] = useState<Record<string, string>>({});
+  const [recordId, setRecordId] = useState('');
   const [busy, setBusy] = useState(true);
   const [stale, setStale] = useState(false);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
+  const [secondaryBusy, setSecondaryBusy] = useState(false);
+  const [secondaryStale, setSecondaryStale] = useState(false);
+  const [secondaryError, setSecondaryError] = useState('');
+  const [secondaryStatus, setSecondaryStatus] = useState('');
   const [download, setDownload] = useState('');
+  const recordButtonRef = useRef<HTMLButtonElement>(null);
+  const downloadStatusRef = useRef<HTMLParagraphElement>(null);
   const exporting = mode.kind === 'export';
   const includeSource = mode.kind === 'export' && mode.includeSource;
   const pageTitles = prdGitPageTitles(pages);
   const releases = history?.releases ?? [];
   const versionNumbers = new Map(releases.map(({ id }, index) => [id, index + 1]));
-  const needsSummary = Boolean(draft?.first || draft?.changes.length);
+  const needsSummary = Boolean(draft?.needsSummary);
 
   function pageActions(pageId: string) {
     const present = pageTitles.has(pageId);
     const records = history?.currentPrds;
     const record = Object.prototype.hasOwnProperty.call(records ?? {}, pageId) ? records?.[pageId] : undefined;
     const href = present ? pageHref(pageId) : '';
+    if (pageId.startsWith(FREE_PRD_PREFIX)) {
+      return record && !record.missing ? <a className="text-primary underline" target="_blank" rel="noopener noreferrer"
+        href={buildSpecTemplatePreviewUrl(documentContentUrl(projectId, record.path))}>查看当前自由 PRD</a> : null;
+    }
     return <>
       <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
         {href ? <a className="text-primary underline underline-offset-2" href={href} target="_blank" rel="noopener noreferrer">查看原型页面</a>
@@ -130,28 +164,32 @@ export default function PrdGitDialog({ projectId, targetPath, mode, onClose, pag
     </>;
   }
 
-  function endpoint(action: string, id = '') {
-    return urlFor(projectId, targetPath, action, { id, includeSource: includeSource ? '1' : '0' });
+  function endpoint(action: string, id = '', selectedMode?: PublishMode) {
+    return urlFor(projectId, targetPath, action, {
+      id, includeSource: includeSource ? '1' : '0',
+      ...(selectedMode ? { mode: selectedMode } : {}),
+    });
   }
 
-  function acceptDraft(data: PrdGitDraft) {
-    setDraft(data);
-    setHistory(data);
-    setStale(false);
-  }
-
-  async function prepare() {
+  async function preparePrimary() {
     if (exporting) {
-      const data = await request<PrdGitDraft>(endpoint('prepare'), { method: 'POST' });
-      acceptDraft(data);
-      setSummary('');
-      setDescriptions({});
+      setDirectDraft(undefined);
+      setDirectDraft(await request<PrdGitDraft>(endpoint('prepare', '', 'direct'), { method: 'POST' }));
     } else {
       setHistory(await request<PrdGitHistory>(endpoint('history')));
     }
+    setStale(false);
   }
 
-  async function run(operation: () => Promise<void>) {
+  async function prepareSummary() {
+    setDraft(undefined);
+    setSummary('');
+    setRecordId('');
+    setDraft(await request<PrdGitDraft>(endpoint('prepare', '', 'summary'), { method: 'POST' }));
+    setSecondaryStale(false);
+  }
+
+  async function runPrimary(operation: () => Promise<void>) {
     setBusy(true);
     setError('');
     setStatus('');
@@ -165,87 +203,286 @@ export default function PrdGitDialog({ projectId, targetPath, mode, onClose, pag
     }
   }
 
-  useEffect(() => { void run(prepare); }, []);
+  async function runSecondary(operation: () => Promise<void>) {
+    setSecondaryBusy(true);
+    setSecondaryError('');
+    setSecondaryStatus('');
+    try {
+      await operation();
+    } catch (failure) {
+      if (failure instanceof PrdGitRequestError && failure.status === 409 && failure.message.includes('重新读取')) setSecondaryStale(true);
+      setSecondaryError(failure instanceof Error ? failure.message : '版本操作失败');
+    } finally {
+      setSecondaryBusy(false);
+    }
+  }
 
-  async function publish() {
-    if (!draft) return;
-    const result = await request<{ id: string; releases: PrdGitHistory['releases'] }>(endpoint('publish', draft.id), {
+  useEffect(() => { void runPrimary(preparePrimary); }, []);
+
+  function openSummaryDialog() {
+    setSummaryDialogOpen(true);
+    setSecondaryStale(false);
+    void runSecondary(prepareSummary);
+  }
+
+  function closeSummaryDialog() {
+    if (secondaryBusy) return;
+    setSummaryDialogOpen(false);
+    setDraft(undefined);
+  }
+
+  async function publish(selectedMode: PublishMode) {
+    const isDirect = selectedMode === 'direct';
+    const activeDraft = isDirect ? directDraft : draft;
+    if (!activeDraft) return;
+    const result = await request<{ id: string }>(endpoint('publish', activeDraft.id, selectedMode), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: draft.id, summary, descriptions, pages: pages ?? undefined }),
+      body: JSON.stringify(isDirect ? { id: activeDraft.id } : { id: activeDraft.id, summary: summary.trim(), recordId: recordId.trim() }),
     });
     const link = endpoint('download', result.id);
-    setHistory({ filePath: draft.filePath, currentPrds: draft.currentPrds, releases: result.releases });
     setDownload(link);
-    setStatus(needsSummary ? '已登记版本，正在下载交付包' : '已生成交付包，正在下载');
+    const successMsg = isDirect ? '已生成交付包，正在下载' : '已登记版本，正在下载交付包';
+    if (!isDirect) {
+      setSummaryDialogOpen(false);
+    }
+    setStatus(successMsg);
     window.location.assign(link);
   }
 
-  return <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
-    <DialogContent className="flex max-h-[90dvh] w-[min(94vw,780px)] max-w-none flex-col overflow-hidden">
-      <DialogHeader>
-        <DialogTitle>{exporting ? (includeSource ? '导出 HTML（含源码）' : '导出 HTML') : '版本记录'}</DialogTitle>
-        <DialogDescription>
-          {exporting ? '查看已保存的 PRD 变更，确认后生成交付包。' : '查阅已发布的页面需求差异。'}
-        </DialogDescription>
-      </DialogHeader>
-      <div className="min-h-0 space-y-4 overflow-y-auto px-1">
-        {busy && <p role="status" className="text-sm">{draft ? '正在处理…' : '正在读取版本…'}</p>}
-        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        {status && <p role="status" className="text-sm">{status}</p>}
-        {draft && !download && <section className="space-y-2">
-          <h3 className="font-medium">{draft.first ? '首次发布基线' : draft.changes.length ? '待发布变更' : 'PRD 没有新变更'}</h3>
-          {draft.agentError && <p className="text-sm text-destructive">{draft.agentError}</p>}
-          {draft.agentSummary && <Button type="button" variant="outline" size="sm" disabled={busy || stale} onClick={() => {
-            if (!draft.agentSummary) return;
-            setSummary(draft.agentSummary.summary);
-            setDescriptions(draft.agentSummary.descriptions);
-            setStatus('已应用 Agent 草稿，可继续修改');
-          }}>应用 Agent 草稿</Button>}
-          {needsSummary && <label className="block text-sm">发布摘要
-            <textarea className="mt-1 w-full rounded border bg-background p-2" maxLength={4000} rows={3}
-              value={summary} disabled={busy || stale} onChange={(event) => setSummary(event.target.value)} />
-          </label>}
-          <ChangeList groups={groupPrdGitChanges(draft.changes)} descriptions={descriptions} pageTitle={(pageId) => pageTitles.get(pageId) || pageId} onEdit={
-            busy || stale ? undefined : (id, value) => setDescriptions((previous) => ({ ...previous, [id]: value }))
-          } />
-        </section>}
-        {history && <section className="space-y-2 pb-2">
-          <h3 className="font-medium">已发布版本</h3>
-          {!history.releases.length && <p className="text-sm text-muted-foreground">暂无发布版本</p>}
-          {[...releases].reverse().map((release, index) => {
-            const number = releases.length - index;
-            const info = prdGitReleaseInfo(release, number, pageTitles);
-            const previous = release.previousId ? versionNumbers.get(release.previousId) : undefined;
-            return <details key={release.id} className="rounded-md border p-3">
-              <summary className="cursor-pointer rounded text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
-                <strong>{info.heading}</strong>
-                <span className="mt-1 block whitespace-pre-wrap break-words">{release.summary}</span>
-                <span className="mt-1 block break-words text-xs text-muted-foreground">{[info.pages, info.stats, info.timestamp].filter(Boolean).join(' · ')}</span>
-              </summary>
-              <div className="mt-3"><ChangeList groups={info.groups} descriptions={release.descriptions} pageTitle={info.title}
-                pageActions={pageActions} beforeLabel={previous ? '第 ' + previous + ' 版原文' : undefined} afterLabel={'第 ' + number + ' 版原文'} /></div>
-            </details>;
-          })}
-          <details className="text-xs text-muted-foreground">
-            <summary className="cursor-pointer">发布记录文件</summary>
-            <div className="mt-1 break-all">{history.filePath}</div>
-          </details>
-        </section>}
-      </div>
-      <DialogFooter className="flex-wrap gap-2 sm:space-x-0">
-        {draft?.prompt && !download && <Button type="button" variant="outline" disabled={busy || stale}
-          onClick={() => void run(async () => { await copyToClipboard(draft.prompt); setStatus('已复制 Prompt，请交给本地 Agent 执行'); })}>提交变更</Button>}
-        {!download && <Button type="button" variant="outline" disabled={busy} onClick={() => void run(async () => {
-          if (!draft || stale) { await prepare(); return; }
-          const refreshed = await request<PrdGitDraft>(endpoint('refresh', draft.id));
-          acceptDraft(refreshed);
-          if (refreshed.agentSummary) setStatus('已读取 Agent 草稿，可选择应用');
-        })}>{stale ? '重新读取差异' : '刷新'}</Button>}
-        {exporting && !download && <Button type="button" disabled={!draft || busy || stale || (needsSummary && !summary.trim())}
-          onClick={() => void run(publish)}>确认发布</Button>}
-        {download && <Button asChild><a href={download}>重新下载</a></Button>}
-      </DialogFooter>
-    </DialogContent>
-  </Dialog>;
+
+  return <>
+    <Dialog open onOpenChange={(open) => { if (!open && !busy && !summaryDialogOpen) onClose(); }}>
+      <DialogContent className={`flex max-h-[90dvh] w-[94vw] flex-col overflow-hidden ${exporting ? 'max-w-lg' : 'max-w-[780px]'}`}>
+        <DialogHeader className="pr-8">
+          <DialogTitle>{exporting ? (includeSource ? '导出 HTML（含源码）' : '导出 HTML') : '版本记录'}</DialogTitle>
+          <DialogDescription>
+            {exporting ? '直接导出沿用已有版本记录。添加版本记录可登记本次变更。' : '查阅已发布的原型和需求差异。'}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="min-h-0 space-y-4 overflow-y-auto px-1">
+          {busy && <p role="status" className="text-sm">{directDraft ? '正在导出…' : '正在读取版本…'}</p>}
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          {status && <p ref={downloadStatusRef} tabIndex={-1} role="status" className="text-sm font-medium">{status}</p>}
+
+          {exporting && directDraft && !download && (
+            <dl className="rounded-md border p-3 text-sm">
+              <dt className="font-medium">本次 Git 提交</dt>
+              <dd className="mt-1 break-all font-mono text-xs text-muted-foreground">{directDraft.commitHash}</dd>
+            </dl>
+          )}
+
+          {!exporting && history && (
+            <section className="space-y-2 pb-2">
+              <h3 className="font-medium">已发布版本</h3>
+              {!history.releases.length && <p className="text-sm text-muted-foreground">暂无发布版本</p>}
+              {[...releases].reverse().map((release, index) => {
+                const number = releases.length - index;
+                const info = prdGitReleaseInfo(release, number, pageTitles);
+                const previous = release.previousId ? versionNumbers.get(release.previousId) : undefined;
+                const matchingPrevious = previous && (!release.comparisonCommitHash || releases[previous - 1].commitHash === release.comparisonCommitHash);
+                return <details key={release.id} className="rounded-md border p-3">
+                  <summary className="cursor-pointer rounded text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
+                    <strong>{[info.heading, release.versionName].filter(Boolean).join(' · ')}</strong>
+                    <span className="mt-1 block whitespace-pre-wrap break-words">{release.summary}</span>
+                    <span className="mt-1 block break-words text-xs text-muted-foreground">{[release.commitHash || '旧版，未绑定 Git 提交', info.pages, info.stats, info.timestamp].filter(Boolean).join(' · ')}</span>
+                  </summary>
+                  {Boolean(release.files?.length) && <details className="mt-2 text-sm"><summary>变更文件</summary>
+                    <ul>{release.files?.map((file) => <li key={file} className="break-all">{file}</li>)}</ul>
+                  </details>}
+                  <div className="mt-3"><ChangeList groups={info.groups} descriptions={release.descriptions} topics={groupPrdGitTopics(release)} prototypeChanges={release.prototypeChanges} pageTitle={info.title}
+                    pageActions={pageActions} beforeLabel={matchingPrevious ? '第 ' + previous + ' 版原文' : undefined} afterLabel={'第 ' + number + ' 版原文'} /></div>
+                </details>;
+              })}
+              <details className="text-xs text-muted-foreground">
+                <summary className="cursor-pointer">发布记录文件</summary>
+                <div className="mt-1 break-all">{history.filePath}</div>
+              </details>
+            </section>
+          )}
+        </div>
+
+        <DialogFooter className="flex-wrap gap-2 sm:space-x-0">
+          {!download && (stale || (!directDraft && error)) && (
+            <Button type="button" variant="outline" disabled={busy} onClick={() => void runPrimary(preparePrimary)}>
+              重新读取差异
+            </Button>
+          )}
+          {exporting && directDraft && !download && (
+            <>
+              <Button
+                ref={recordButtonRef}
+                type="button"
+                variant="outline"
+                disabled={busy || stale}
+                onClick={openSummaryDialog}
+              >
+                添加版本记录
+              </Button>
+              <Button
+                type="button"
+                disabled={busy || stale}
+                onClick={() => void runPrimary(() => publish('direct'))}
+              >
+                直接导出
+              </Button>
+            </>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <Dialog
+      open={summaryDialogOpen}
+      onOpenChange={(open) => {
+        if (!open) closeSummaryDialog();
+      }}
+    >
+      <DialogContent
+        className="flex max-h-[90dvh] w-[min(94vw,780px)] max-w-none flex-col overflow-hidden"
+        onPointerDownOutside={(event) => event.preventDefault()}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          (downloadStatusRef.current ?? recordButtonRef.current)?.focus();
+        }}
+      >
+        <DialogHeader className="pr-8">
+          <DialogTitle>添加版本记录</DialogTitle>
+          <DialogDescription>
+            核对摘要后，登记本次版本并下载交付包。
+          </DialogDescription>
+        </DialogHeader>
+
+        {secondaryError && <p role="alert" className="text-sm text-destructive">{secondaryError}</p>}
+        {secondaryStatus && <p role="status" className="text-sm font-medium">{secondaryStatus}</p>}
+
+        <div className="min-h-0 space-y-4 overflow-y-auto px-1">
+          {secondaryBusy && <p role="status" className="text-sm">{draft ? '正在处理…' : '正在读取本次变更…'}</p>}
+          {draft && !download && (
+            <section className="space-y-4">
+              <p className="text-sm font-medium">
+                {draft.noChanges ? '当前原型没有可发布的变更' : !needsSummary ? '本提交已有正式发布记录' : draft.first ? '首次登记版本' : '登记本次变更'}
+              </p>
+              {!needsSummary && <p className="text-sm text-muted-foreground">返回一级弹窗即可直接导出。</p>}
+
+              {needsSummary && (
+                <div className="space-y-4">
+                  <div className="space-y-2">
+                    <p className="text-sm text-muted-foreground">将提示词交给能访问此项目的本地智能体，再粘贴它返回的 ID 和摘要。</p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={secondaryBusy || secondaryStale || !draft.prompt}
+                      onClick={() => void runSecondary(async () => {
+                        await copyToClipboard(draft.prompt);
+                        setSecondaryStatus('已复制提示词');
+                      })}
+                    >
+                      复制摘要提示词
+                    </Button>
+                  </div>
+                  <div className="space-y-3">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="prd-git-record-id">记录文件 ID</Label>
+                      <Input
+                        id="prd-git-record-id"
+                        value={recordId}
+                        disabled={secondaryBusy || secondaryStale}
+                        onChange={(e) => setRecordId(e.target.value)}
+                        placeholder="粘贴本地智能体返回的文件 ID"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between items-baseline">
+                        <Label htmlFor="prd-git-summary">发布摘要</Label>
+                        <span className="text-xs text-muted-foreground">{summary.length} / 4000</span>
+                      </div>
+                      <Textarea
+                        id="prd-git-summary"
+                        maxLength={4000}
+                        rows={3}
+                        value={summary}
+                        disabled={secondaryBusy || secondaryStale}
+                        onChange={(e) => setSummary(e.target.value)}
+                        placeholder="粘贴本地智能体返回的一两句发布摘要（也可手动编辑）"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <details className="rounded-md border p-3 text-sm">
+                <summary className="cursor-pointer font-medium text-foreground select-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
+                  查看本次变更
+                </summary>
+                <div className="mt-3 space-y-3 pt-2 border-t">
+                  <dl className="space-y-1 break-all text-xs text-muted-foreground">
+                    <div><dt className="inline font-medium">本次 Git 提交：</dt><dd className="inline font-mono">{draft.commitHash}</dd></div>
+                    <div><dt className="inline font-medium">{draft.first ? '原型首次入库' : '上次成功导出'}的 Git 提交：</dt><dd className="inline font-mono">{draft.comparisonCommitHash ?? draft.previousCommitHash ?? '暂不可用'}</dd></div>
+                  </dl>
+
+                  {draft.recordPath && (
+                    <p className="break-all text-xs text-muted-foreground">摘要草稿路径 <code>{draft.recordPath}</code></p>
+                  )}
+
+                  {draft.files.length > 0 && (
+                    <div className="text-xs">
+                      <span className="font-medium text-muted-foreground">变更文件（{draft.files.length}）：</span>
+                      <ul className="mt-1 max-h-36 overflow-y-auto rounded bg-muted/40 p-2 space-y-0.5 font-mono">
+                        {draft.files.map((file) => <li key={file} className="break-all">{file}</li>)}
+                      </ul>
+                    </div>
+                  )}
+
+                  <ChangeList
+                    groups={groupPrdGitChanges(draft.changes)}
+                    descriptions={{}}
+                    prototypeChanges={draft.prototypeChanges}
+                    pageTitle={(pageId) => draft.documentTitles?.[pageId] || pageTitles.get(pageId) || pageId}
+                  />
+                </div>
+              </details>
+            </section>
+          )}
+        </div>
+
+        <DialogFooter className="flex-wrap gap-2 sm:space-x-0">
+          {secondaryStale && (
+            <p className="w-full text-xs text-amber-600 dark:text-amber-500 mb-1">
+              当前差异已失效，重读将清空已输入的 ID 与摘要并作废旧提示词。
+            </p>
+          )}
+          {(secondaryStale || (!draft && secondaryError)) && (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={secondaryBusy}
+              onClick={() => void runSecondary(prepareSummary)}
+            >
+              重新读取差异
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            disabled={secondaryBusy}
+            onClick={closeSummaryDialog}
+          >
+            返回直接导出
+          </Button>
+          {needsSummary && (
+            <Button
+              type="button"
+              disabled={secondaryBusy || secondaryStale || !recordId.trim() || !summary.trim()}
+              onClick={() => void runSecondary(() => publish('summary'))}
+            >
+              登记版本并导出
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  </>;
 }

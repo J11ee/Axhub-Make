@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { Palette, Plus, Table2, Trash2 } from 'lucide-react';
+import { Palette, Table2, Trash2 } from 'lucide-react';
 import { SimpleEditor, type SimpleEditorProps } from 'tiptap-editor?make-document-editor';
 import {
     canRunMarkdownTableAction,
@@ -28,20 +28,13 @@ type MarkdownTextColorEditor = Omit<MarkdownTableEditorEvents, 'chain'> & {
     getAttributes(name: string): { color?: unknown };
 };
 
-const tableActions: Array<{
-    action: MarkdownTableAction;
-    label: string;
-    icon: typeof Plus;
-}> = [
-    { action: 'insertTable', label: '插入 3 × 3 表格', icon: Table2 },
-    { action: 'addRowBefore', label: '在上方插入行', icon: Plus },
-    { action: 'addRowAfter', label: '在下方插入行', icon: Plus },
-    { action: 'deleteRow', label: '删除当前行', icon: Trash2 },
-    { action: 'addColumnBefore', label: '在左侧插入列', icon: Plus },
-    { action: 'addColumnAfter', label: '在右侧插入列', icon: Plus },
-    { action: 'deleteColumn', label: '删除当前列', icon: Trash2 },
-    { action: 'deleteTable', label: '删除表格', icon: Trash2 },
-];
+const tableActions = [
+    { action: 'addRowAfter', label: '在下方插入行', text: '+行' },
+    { action: 'deleteRow', label: '删除当前行', text: '−行' },
+    { action: 'addColumnAfter', label: '在右侧插入列', text: '+列' },
+    { action: 'deleteColumn', label: '删除当前列', text: '−列' },
+    { action: 'deleteTable', label: '删除表格', text: '删表' },
+] satisfies Array<{ action: MarkdownTableAction; label: string; text: string }>;
 
 function TableToolbar({ editor }: { editor: MarkdownTableEditorEvents }) {
     const [, setRevision] = useState(0);
@@ -49,71 +42,43 @@ function TableToolbar({ editor }: { editor: MarkdownTableEditorEvents }) {
     useEffect(() => {
         const refresh = () => setRevision((value) => value + 1);
         editor.on('transaction', refresh);
-        editor.on('selectionUpdate', refresh);
-        return () => {
-            editor.off('transaction', refresh);
-            editor.off('selectionUpdate', refresh);
-        };
+        return () => editor.off('transaction', refresh);
     }, [editor]);
+
+    const insideTable = editor.isActive('table');
 
     return (
         <div className="tiptap-toolbar-group" role="group" aria-label="表格操作">
-            <DropdownMenu.Root modal={false}>
-                <DropdownMenu.Trigger asChild>
-                    <button
-                        type="button"
-                        className="tiptap-button"
-                        data-style="ghost"
-                        aria-label="表格操作"
-                        title="表格操作"
-                        disabled={!editor.isEditable}
-                        onMouseDown={(event) => event.preventDefault()}
-                    >
-                        <Table2 className="tiptap-button-icon" aria-hidden="true" />
-                        <span className="tiptap-button-text">表格</span>
-                    </button>
-                </DropdownMenu.Trigger>
-                <DropdownMenu.Portal>
-                    <DropdownMenu.Content
-                        className="tiptap-dropdown-menu"
-                        align="start"
-                        sideOffset={4}
-                        collisionPadding={8}
-                    >
-                        <div className="tiptap-card">
-                            <div className="tiptap-card-body">
-                                <DropdownMenu.Label className="tiptap-card-group-label">
-                                    表格
-                                </DropdownMenu.Label>
-                                <div className="tiptap-button-group" data-orientation="vertical">
-                                    {tableActions.map(({ action, label, icon: Icon }) => {
-                                        const disabled = !canRunMarkdownTableAction(editor, action);
-                                        return (
-                                            <DropdownMenu.Item
-                                                key={action}
-                                                asChild
-                                                disabled={disabled}
-                                                onSelect={() => runMarkdownTableAction(editor, action)}
-                                            >
-                                                <button
-                                                    type="button"
-                                                    className="tiptap-button"
-                                                    data-style="ghost"
-                                                    disabled={disabled}
-                                                    onMouseDown={(event) => event.preventDefault()}
-                                                >
-                                                    <Icon className="tiptap-button-icon" aria-hidden="true" />
-                                                    <span className="tiptap-button-text">{label}</span>
-                                                </button>
-                                            </DropdownMenu.Item>
-                                        );
-                                    })}
-                                </div>
-                            </div>
-                        </div>
-                    </DropdownMenu.Content>
-                </DropdownMenu.Portal>
-            </DropdownMenu.Root>
+            {insideTable ? tableActions.map(({ action, label, text }) => (
+                <button
+                    key={action}
+                    type="button"
+                    className="tiptap-button document-table-action"
+                    data-style="ghost"
+                    data-table-action={action}
+                    aria-label={label}
+                    title={label}
+                    disabled={!canRunMarkdownTableAction(editor, action)}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => runMarkdownTableAction(editor, action)}
+                >
+                    {text}
+                </button>
+            )) : (
+                <button
+                    type="button"
+                    className="tiptap-button"
+                    data-style="ghost"
+                    aria-label="插入 3 × 3 表格"
+                    title="插入 3 × 3 表格"
+                    disabled={!canRunMarkdownTableAction(editor, 'insertTable')}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => runMarkdownTableAction(editor, 'insertTable')}
+                >
+                    <Table2 className="tiptap-button-icon" aria-hidden="true" />
+                    <span className="tiptap-button-text">表格</span>
+                </button>
+            )}
         </div>
     );
 }
@@ -217,7 +182,7 @@ function TextColorToolbar({ editor }: { editor: MarkdownTextColorEditor }) {
 }
 
 /**
- * Adds PRD-only TableKit controls to SimpleEditor's existing toolbar.
+ * Adds shared document TableKit controls to SimpleEditor's existing toolbar.
  * The native SimpleEditor owns the editor schema, toolbar, and styles.
  */
 export function PrdMarkdownEditor(props: SimpleEditorProps) {

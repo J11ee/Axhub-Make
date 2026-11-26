@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Check, Copy, Download, Eye, FilePlus, GitBranch, GitCommit, GitFork, History, Loader2, RefreshCw, RotateCcw, Settings2, Sparkles, Upload, X } from 'lucide-react';
 import { toast } from 'sonner';
+import { copyToClipboard } from '../utils/clipboard';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -20,7 +21,7 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { apiService, type GitWorkspaceStatusResponse } from '../services/api';
-import { generateGitCommitMessage } from '../domains/ai-generation/gitCommitMessageGeneration';
+import { buildGitCommitClipboardPrompt } from '../domains/ai-generation/gitCommitMessageGeneration';
 import { requireProjectScope, withProjectScope } from '../services/projectScope';
 import { ItemData } from '../types';
 import { getGitVersionUnavailableState, type GitVersionUnavailableState } from '../utils/gitVersionErrors';
@@ -39,6 +40,7 @@ export interface VersionManagerProps {
     onOpenRemoteRepositorySettings?: () => void;
     preview?: VersionManagerPreviewState;
     previewActions?: VersionManagerPreviewActions;
+    onWorkspaceStatusChange?: (status: GitWorkspaceStatusResponse | null) => void;
 }
 
 export interface VersionManagerPreviewCommit {
@@ -103,7 +105,7 @@ function normalizeGitPath(rawPath: string) {
         .replace(/\/+$/, '');
 }
 
-function getGitTargetPath(targetItem: ItemData | null) {
+export function getGitTargetPath(targetItem: ItemData | null) {
     if (!targetItem) return '';
     const rawPath = String(
         targetItem.filePath
@@ -154,12 +156,13 @@ export function VersionManagerContent({
     onOpenRemoteRepositorySettings,
     preview,
     previewActions,
+    onWorkspaceStatusChange,
 }: VersionManagerProps) {
     const appDialog = useAppDialog();
     const [commits, setCommits] = useState<CommitItem[]>(() => preview?.commits || []);
     const [hasUncommitted, setHasUncommitted] = useState(() => Boolean(preview?.hasUncommitted));
     const [commitMessage, setCommitMessage] = useState(() => preview?.commitMessage || '');
-    const [generatingCommitMessage, setGeneratingCommitMessage] = useState(false);
+    const [copyingCommitPrompt, setCopyingCommitPrompt] = useState(false);
     const [loadingHistory, setLoadingHistory] = useState(() => Boolean(preview?.loadingHistory));
     const [loadedHistoryPath, setLoadedHistoryPath] = useState(() => preview ? getGitTargetPath(item) : '');
     const [gitUnavailableState, setGitUnavailableState] = useState<GitVersionUnavailableState | null>(() => preview?.unavailableState || null);
@@ -182,7 +185,7 @@ export function VersionManagerContent({
         ...(workspaceStatus?.branchOverview?.localBranches || []),
     ].filter((branch): branch is string => Boolean(branch && branch.trim()))));
 
-    const loadVersionHistory = async (branchOverride = selectedBranch) => {
+    const loadVersionHistory = async (branchOverride: string, keepPanelVisible: boolean) => {
         if (isProjectScope) {
             setLoadedHistoryPath(scopeTargetKey);
             return;
@@ -194,7 +197,7 @@ export function VersionManagerContent({
         if (!item) return;
         setLoadingHistory(true);
         setGitUnavailableState(null);
-        setLoadedHistoryPath('');
+        if (!keepPanelVisible) setLoadedHistoryPath('');
         try {
             if (!targetPath) {
                 toast.error('无法获取文件路径');
@@ -210,14 +213,17 @@ export function VersionManagerContent({
                 const historyCommits = Array.isArray(data.commits)
                     ? data.commits.filter((commit: CommitItem) => commit.hasPrototype !== false)
                     : [];
-                setCommits(await Promise.all(historyCommits.map(async (commit: CommitItem) => ({
-                    ...commit,
-                    previewReady: Boolean(commit.prototypeUrl) && await probeGitVersionEntry({
-                        commitHash: commit.hash,
-                        targetPath,
-                        projectId: projectScope.projectId,
-                    }),
-                }))));
+                setCommits(await Promise.all(historyCommits.map(async (commit: CommitItem) => {
+                    if (commit.previewReady !== undefined) return commit;
+                    return {
+                        ...commit,
+                        previewReady: Boolean(commit.prototypeUrl) && await probeGitVersionEntry({
+                            commitHash: commit.hash,
+                            targetPath,
+                            projectId: projectScope.projectId,
+                        }),
+                    };
+                })));
                 setHasUncommitted(Boolean(data.hasUncommitted));
             } else {
                 const unavailableState = getGitVersionUnavailableState(data);
@@ -237,10 +243,10 @@ export function VersionManagerContent({
         }
     };
 
-    const loadWorkspaceStatus = async (branchOverride = selectedBranch) => {
+    const loadWorkspaceStatus = async (branchOverride = selectedBranch, keepPanelVisible = false) => {
         if (preview || (!isProjectScope && !targetPath)) return;
         setBusyAction('load');
-        setWorkspaceStatus(null);
+        if (!keepPanelVisible) setWorkspaceStatus(null);
         try {
             const nextStatus = await apiService.getGitWorkspaceStatus({
                 path: targetPath || undefined,
@@ -262,7 +268,7 @@ export function VersionManagerContent({
         }
     };
 
-    const reloadAll = async (branchOverride = selectedBranch) => {
+    const reloadAll = async (branchOverride = selectedBranch, { keepPanelVisible = false } = {}) => {
         if (preview) return;
         if (!isProjectScope && !targetPath) {
             setWorkspaceStatus(null);
@@ -272,8 +278,8 @@ export function VersionManagerContent({
             return;
         }
         await Promise.all([
-            loadVersionHistory(branchOverride),
-            loadWorkspaceStatus(branchOverride),
+            loadVersionHistory(branchOverride, keepPanelVisible),
+            loadWorkspaceStatus(branchOverride, keepPanelVisible),
         ]);
     };
 
@@ -299,6 +305,12 @@ export function VersionManagerContent({
             void reloadAll();
         }
     }, [visible, item?.name, item?.filePath, item?.absoluteFilePath, projectId, preview, isProjectScope]);
+
+    useEffect(() => {
+        if (!isProjectScope) {
+            onWorkspaceStatusChange?.(workspaceStatus);
+        }
+    }, [workspaceStatus, isProjectScope, onWorkspaceStatusChange]);
 
     const openRemoteRepositorySettings = () => {
         if (!isRepositoryReady) {
@@ -416,6 +428,7 @@ export function VersionManagerContent({
     };
 
     const handleSubmitCommit = async () => {
+        if (isBusy || loadingHistory) return;
         if (!commitMessage.trim()) {
             toast.warning('请输入提交信息');
             return;
@@ -435,7 +448,7 @@ export function VersionManagerContent({
             await apiService.commitGitWorkspace(commitMessage.trim(), projectScope, { path: targetPath });
             toast.success('提交成功');
             setCommitMessage('');
-            await reloadAll();
+            await reloadAll('', { keepPanelVisible: true });
         } catch (error) {
             toast.error(error instanceof Error ? error.message : '提交失败');
         } finally {
@@ -443,22 +456,21 @@ export function VersionManagerContent({
         }
     };
 
-    const handleGenerateCommitMessage = async () => {
-        setGeneratingCommitMessage(true);
+    const handleCopyCommitPrompt = async () => {
+        setCopyingCommitPrompt(true);
         try {
-            const generatedMessage = await generateGitCommitMessage({
+            const prompt = buildGitCommitClipboardPrompt({
                 scope: isProjectScope ? 'workspace' : 'prototype',
-                projectId,
                 status: workspaceStatus,
                 targetName: String(item?.displayName || item?.title || item?.name || '').trim(),
-                targetPath,
                 currentMessage: commitMessage,
             });
-            setCommitMessage(generatedMessage);
+            await copyToClipboard(prompt);
+            toast.success('已复制提示词，请交给本地 Agent 并粘贴生成的版本记录');
         } catch (error) {
-            toast.error(error instanceof Error ? error.message : 'AI 生成版本记录失败');
+            toast.error(error instanceof Error ? error.message : '复制版本记录提示词失败');
         } finally {
-            setGeneratingCommitMessage(false);
+            setCopyingCommitPrompt(false);
         }
     };
 
@@ -530,7 +542,9 @@ export function VersionManagerContent({
     const hasIncoming = incomingCount > 0 || Number(remoteComparison?.incoming.totalFiles || 0) > 0;
     const hasOutgoing = outgoingCount > 0 || Number(remoteComparison?.outgoing.totalFiles || 0) > 0;
     const needsWorkspaceData = isProjectScope ? Boolean(projectId) : Boolean(item && targetPath);
-    const panelLoading = loadingHistory || busyAction === 'load' || (!preview && needsWorkspaceData && (!hasLoadedLocalHistory || !hasLoadedWorkspaceStatus));
+    const panelLoading = preview
+        ? loadingHistory || busyAction === 'load'
+        : needsWorkspaceData && (!hasLoadedLocalHistory || !hasLoadedWorkspaceStatus);
     const showEmptyState = !panelLoading && (!isRepositoryReady || Boolean(gitUnavailableState));
     const showReadyState = !panelLoading && isRepositoryReady && !gitUnavailableState;
     const gitUnavailable = gitUnavailableState?.title === '当前环境未安装 Git';
@@ -570,7 +584,7 @@ export function VersionManagerContent({
                                 <DropdownMenuItem onClick={openRemoteRepositorySettings} className="gap-2">
                                     <Settings2 className="h-3.5 w-3.5" /> 远端设置
                                 </DropdownMenuItem>
-                                <DropdownMenuItem onClick={() => void copyText(INSTALL_GIT_REPO_SKILL_PROMPT, '已复制管理技能提示词')} className="gap-2">
+                                <DropdownMenuItem onClick={() => void copyToClipboard(INSTALL_GIT_REPO_SKILL_PROMPT).then(() => toast.success('已复制管理技能提示词'), () => toast.error('复制管理技能提示词失败'))} className="gap-2">
                                     <Copy className="h-3.5 w-3.5" /> 管理技能
                                 </DropdownMenuItem>
                                 <DropdownMenuSeparator />
@@ -721,14 +735,14 @@ export function VersionManagerContent({
                                                 variant="ghost"
                                                 size="icon-sm"
                                                 className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                                                onClick={() => void handleGenerateCommitMessage()}
-                                                disabled={isBusy || generatingCommitMessage}
-                                                aria-label="AI生成版本记录"
+                                                onClick={() => void handleCopyCommitPrompt()}
+                                                disabled={isBusy || copyingCommitPrompt}
+                                                aria-label="复制版本记录提示词"
                                             >
-                                                {generatingCommitMessage ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                                                {copyingCommitPrompt ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
                                             </Button>
                                         </TooltipTrigger>
-                                        <TooltipContent side="top">AI生成版本记录</TooltipContent>
+                                        <TooltipContent side="top">复制版本记录提示词</TooltipContent>
                                     </Tooltip>
                                 </TooltipProvider>
                                 <Button
@@ -736,7 +750,7 @@ export function VersionManagerContent({
                                     size="sm"
                                     className="h-7 gap-1.5 text-xs"
                                     onClick={() => void handleSubmitCommit()}
-                                    disabled={isBusy || !commitMessage.trim() || !canWriteViewedBranch}
+                                    disabled={isBusy || loadingHistory || !commitMessage.trim() || !canWriteViewedBranch}
                                 >
                                     {busyAction === 'commit' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <GitCommit className="h-3.5 w-3.5" />}
                                     {busyAction === 'commit' ? '保存中…' : '保存为版本'}
@@ -783,7 +797,7 @@ export function VersionManagerContent({
                                                                     ) : null}
                                                                     <Tooltip>
                                                                         <TooltipTrigger asChild>
-                                                                            <Button variant="ghost" size="icon-xs" onClick={() => void handleRestore(commit.hash)} aria-label="恢复">
+                                                                            <Button variant="ghost" size="icon-xs" onClick={() => void handleRestore(commit.hash)} disabled={isBusy || loadingHistory} aria-label="恢复">
                                                                                 <RotateCcw className="h-3.5 w-3.5" />
                                                                             </Button>
                                                                         </TooltipTrigger>

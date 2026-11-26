@@ -109,6 +109,7 @@ export function readJsonBody<T = any>(req: IncomingMessage): Promise<T> {
 
 export interface SendFileOptions {
   cacheControl?: string;
+  assetRequest?: IncomingMessage;
 }
 
 export function sendFile(res: ServerResponse, filePath: string, options: SendFileOptions = {}): boolean {
@@ -144,7 +145,6 @@ export function sendFile(res: ServerResponse, filePath: string, options: SendFil
   };
   res.statusCode = 200;
   res.setHeader('Content-Type', contentTypes[ext] || 'application/octet-stream');
-  res.setHeader('Content-Length', String(stats.size));
   if (options.cacheControl) {
     res.setHeader('Cache-Control', options.cacheControl);
   }
@@ -152,6 +152,17 @@ export function sendFile(res: ServerResponse, filePath: string, options: SendFil
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
   }
+  const request = options.assetRequest;
+  if (request) {
+    const tag = `W/"${stats.size.toString(16)}-${stats.mtimeMs.toString(16)}"`;
+    res.setHeader('ETag', tag);
+    if (request.headers['if-none-match']?.split(',').some((value) => value.trim() === tag || value.trim() === '*')) {
+      res.statusCode = 304;
+      res.end();
+      return true;
+    }
+  }
+  res.setHeader('Content-Length', String(stats.size));
   const stream = fs.createReadStream(filePath);
   stream.on('error', (error) => {
     if (!res.headersSent) {

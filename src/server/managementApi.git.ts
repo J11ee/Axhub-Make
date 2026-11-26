@@ -665,7 +665,7 @@ async function hasPrototypeAtCommit(
   return false;
 }
 
-async function execGit(
+export async function execGit(
   args: string[],
   cwd: string,
   executor?: GitWorkspaceCommandExecutor,
@@ -1191,8 +1191,10 @@ export function handleGitApi(
           });
           return;
         }
-        const currentBranch = await getWorkspaceCurrentBranch(projectRoot, executor);
-        const branchOverview = await getWorkspaceBranchOverview(projectRoot, executor);
+        const [currentBranch, branchOverview] = await Promise.all([
+          getWorkspaceCurrentBranch(projectRoot, executor),
+          getWorkspaceBranchOverview(projectRoot, executor),
+        ]);
         const requestedBranch = requestedVersionRef
           ? ''
           : String(url.searchParams.get('branch') || '').trim();
@@ -1212,14 +1214,16 @@ export function handleGitApi(
           sendJson(res, { error: 'Version not found', code: 'VERSION_NOT_FOUND', projectId: context.project.id }, { status: 404 });
           return;
         }
-        const recentCommits = requestedVersionRef || scopedGitPath
-          ? []
-          : await getWorkspaceVersionCommitList(projectRoot, 'HEAD', executor, undefined, 20);
-        const changedFiles = requestedVersionRef
-          ? await getWorkspaceVersionChangedFiles(projectRoot, requestedVersionRef, executor)
-          : await getWorkspaceChangedFiles(projectRoot, executor);
+        const [recentCommits, changedFiles, remote] = await Promise.all([
+          requestedVersionRef || scopedGitPath
+            ? []
+            : getWorkspaceVersionCommitList(projectRoot, 'HEAD', executor, undefined, 20),
+          requestedVersionRef
+            ? getWorkspaceVersionChangedFiles(projectRoot, requestedVersionRef, executor)
+            : getWorkspaceChangedFiles(projectRoot, executor),
+          resolveWorkspaceRemote(projectRoot, executor),
+        ]);
         const scopedChangedFiles = filterWorkspaceChangedFilesByScope(changedFiles, scopedGitPath);
-        const remote = await resolveWorkspaceRemote(projectRoot, executor);
         const remoteBranchNames = branchOverview.remoteBranches
           .map((branch) => branch.replace(/^remotes\//u, ''))
           .filter((branch) => branch.startsWith(`${DEFAULT_REMOTE_NAME}/`))
@@ -1283,6 +1287,7 @@ export function handleGitApi(
           ...availability,
           projectId: context.project.id,
           projectRoot,
+          gitScopePath: scopedGitPath || undefined,
           currentBranch,
           currentCommit,
           recentCommits,
@@ -1356,10 +1361,6 @@ export function handleGitApi(
         return;
       }
 
-      const currentBranch = await getWorkspaceCurrentBranch(projectRoot, executor);
-      const remote = await resolveWorkspaceRemote(projectRoot, executor);
-      const branchOverview = await getWorkspaceBranchOverview(projectRoot, executor);
-
       if (pathname === '/api/git/workspace/commit' && method === 'POST') {
         const message = String((body as any)?.message || '').trim();
         let scopedGitPath = '';
@@ -1384,6 +1385,10 @@ export function handleGitApi(
         sendJson(res, { success: true, message: 'Changes committed successfully', output: commit.stdout, projectId: context.project.id });
         return;
       }
+
+      const currentBranch = await getWorkspaceCurrentBranch(projectRoot, executor);
+      const remote = await resolveWorkspaceRemote(projectRoot, executor);
+      const branchOverview = await getWorkspaceBranchOverview(projectRoot, executor);
 
       if (pathname === '/api/git/workspace/remote' && method === 'POST') {
         const remoteUrl = String((body as any)?.url || '').trim();
@@ -1700,14 +1705,24 @@ export function handleGitApi(
         }
       }
       const historyRef = requestedBranch || 'HEAD';
-      const status = await execGit(['status', '--porcelain', '--', gitScopePath], context.project.root);
-      const log = await execGit(['log', '-20', '--pretty=format:%H|%an|%ae|%at|%s', historyRef, '--', gitScopePath], context.project.root);
+      const [status, log] = await Promise.all([
+        execGit(['status', '--porcelain', '--', gitScopePath], context.project.root),
+        execGit(['log', '-20', '--pretty=format:%H|%an|%ae|%at|%s', historyRef, '--', gitScopePath], context.project.root),
+      ]);
       const prototypeEntryCandidates = getPrototypeIndexGitPathCandidates(gitScopePath, versionFileBasePath);
+      const snapshotEntryParts = [...normalizePreviewResourcePath(requestedPath.trim()).split('/').filter(Boolean), 'index.tsx'];
       const commits = log.stdout
         ? await Promise.all(log.stdout.split('\n').filter(Boolean).map(async (line) => {
           const [hash = '', author = '', email = '', timestamp = '', ...messageParts] = line.split('|');
           const ms = Number(timestamp) * 1000;
           const hasPrototype = await hasPrototypeAtCommit(context.project.root, hash, prototypeEntryCandidates, executor);
+          const versionId = hash.slice(0, 8);
+          const snapshotEntry = hasPrototype
+            ? resolveGitVersionFilePath(context.project.root, versionId, snapshotEntryParts)
+            : null;
+          const previewReady = snapshotEntry
+            ? await fs.promises.stat(snapshotEntry).then((stats) => stats.isFile(), () => false)
+            : false;
           return {
             hash,
             author,
@@ -1716,9 +1731,10 @@ export function handleGitApi(
             message: messageParts.join('|'),
             date: new Date(ms).toISOString(),
             hasPrototype,
+            previewReady,
             prototypeUrl: hasPrototype
               ? buildGitVersionPrototypeUrl({
-                versionId: hash.slice(0, 8),
+                versionId,
                 previewResourceName,
                 targetPath,
                 previewGitPath: gitScopePath || versionFileBasePath,

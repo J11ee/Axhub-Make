@@ -400,10 +400,10 @@ export async function handleSourceBackedExports(
     }
   }
 
+  const relativeDir = sourceFile ? path.relative(context.project.root, path.dirname(sourceFile)).split(path.sep).join('/') : '';
+  const match = /^src\/prototypes\/([^/]+)$/u.exec(relativeDir);
+  const enabled = process.env.AXHUB_MAKE_PRD_GIT === '1' && Boolean(match);
   if (pathname === PRD_GIT_API) {
-    const relativeDir = sourceFile ? path.relative(context.project.root, path.dirname(sourceFile)).split(path.sep).join('/') : '';
-    const match = /^src\/prototypes\/([^/]+)$/u.exec(relativeDir);
-    const enabled = process.env.AXHUB_MAKE_PRD_GIT === '1' && Boolean(match);
     if (url.searchParams.get('action') === 'availability') {
       sendJson(res, { enabled });
       return true;
@@ -417,7 +417,6 @@ export async function handleSourceBackedExports(
     const { handlePrdGit } = await import('./managementApi.prdGit.ts');
     await handlePrdGit(req, res, url, {
       projectRoot: context.project.root, sourceFile, prototypeId, targetPath: 'prototypes/' + prototypeId,
-      pages: resource?.pages,
       attachment: handlers.buildAttachmentContentDisposition,
       exportOptions: {
         projectRoot: context.project.root, sourceFile, group: 'prototypes', entryName: prototypeId,
@@ -435,6 +434,11 @@ export async function handleSourceBackedExports(
   if (pathname === '/api/export-html' && (req.method === 'GET' || req.method === 'POST')) {
     if (!targetPath) {
       sendJson(res, { error: '缺少 path 参数' }, { status: 400 });
+      return true;
+    }
+
+    if (enabled) {
+      sendJson(res, { error: '请从 Make 发布弹窗确认 Git 版本后导出 HTML。' }, { status: 409 });
       return true;
     }
 

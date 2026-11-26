@@ -2433,27 +2433,15 @@ async function waitForRuntimeInfo(
   return null;
 }
 
-function ensureAdminServerInfo(
-  projectRoot: string,
+function tryEnsureAdminServerInfo(
   adminServerInfo?: AxhubServerInfo,
   options: { homeDir?: string } = {},
 ): void {
   if (!adminServerInfo) {
     return;
   }
-  writeServerInfo(projectRoot, 'admin', {
-    ...adminServerInfo,
-    projectRoot,
-  }, options);
-}
-
-function tryEnsureAdminServerInfo(
-  projectRoot: string,
-  adminServerInfo?: AxhubServerInfo,
-  options: { homeDir?: string } = {},
-): void {
   try {
-    ensureAdminServerInfo(projectRoot, adminServerInfo, options);
+    writeServerInfo(adminServerInfo.projectRoot, 'admin', adminServerInfo, options);
   } catch (error: any) {
     if (!isMakeStateWritePermissionError(error)) {
       throw error;
@@ -2649,7 +2637,7 @@ async function ensureMakeClientDevServerInternal(
     if (runtimePatch.patched) {
       clearRuntimeServerInfo(root);
     }
-    tryEnsureAdminServerInfo(root, options.adminServerInfo, { homeDir: options.serverInfoHomeDir });
+    tryEnsureAdminServerInfo(options.adminServerInfo, { homeDir: options.serverInfoHomeDir });
 
     const existingRuntime = readServerInfo(root, 'runtime');
     if (!runtimePatch.patched && isLiveMakeClientRuntime(existingRuntime, root)) {

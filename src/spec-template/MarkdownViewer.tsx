@@ -346,6 +346,53 @@ const markdownStyles = `
   .spec-editor-shell .tiptap-toolbar .tiptap-toolbar-group[aria-label="表格操作"] {
     order: 30;
   }
+  .spec-editor-shell .tiptap-toolbar .document-table-action {
+    white-space: nowrap;
+  }
+  .spec-editor-shell .tiptap-toolbar [data-table-action="deleteTable"]:enabled {
+    color: var(--ant-color-error, #b91c1c);
+  }
+  ${editorDocument} .tableWrapper {
+    overflow-x: auto;
+  }
+  ${editorDocument} .tableWrapper table {
+    width: 100%;
+    table-layout: fixed;
+  }
+  ${editorDocument} .tableWrapper :is(td, th) {
+    position: relative;
+    min-width: 80px;
+    border: 1px solid #cbd5e1;
+    overflow-wrap: anywhere;
+  }
+  ${editorDocument} .tableWrapper th {
+    background: #f1f5f9;
+    font-weight: 700;
+  }
+  .dark ${editorDocument} .tableWrapper :is(td, th) {
+    border-color: #475569;
+  }
+  .dark ${editorDocument} .tableWrapper th {
+    background: #334155;
+  }
+  ${editorDocument} .tableWrapper .selectedCell::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: rgb(59 130 246 / 22%);
+    pointer-events: none;
+  }
+  ${editorDocument} .column-resize-handle {
+    position: absolute;
+    inset: 0 -2px -1px auto;
+    width: 4px;
+    background: #3b82f6;
+    pointer-events: none;
+    z-index: 1;
+  }
+  ${editorDocument}.resize-cursor {
+    cursor: col-resize;
+  }
   .spec-editor-shell .tiptap-toolbar .tiptap-toolbar-group:has(input[type="file"], [tooltip*="图片"], [aria-label*="图片"]) {
     order: 40;
   }
@@ -898,9 +945,9 @@ export const MarkdownViewer = React.forwardRef<MarkdownViewerHandle, MarkdownVie
         }
     }, [activeKey]);
 
-    const markEditorToolbarUserChange = useCallback((event: React.PointerEvent<HTMLElement>) => {
+    const markEditorPointerUserChange = useCallback((event: React.PointerEvent<HTMLElement>) => {
         const target = event.target as HTMLElement | null;
-        if (target?.closest?.('.tiptap-toolbar')) {
+        if (target?.closest?.('.tiptap-toolbar, .tiptap.resize-cursor')) {
             markCurrentEditorUserChange();
         }
     }, [markCurrentEditorUserChange]);
@@ -1151,7 +1198,7 @@ export const MarkdownViewer = React.forwardRef<MarkdownViewerHandle, MarkdownVie
             clearDraftForDoc(liveCurrentDoc);
             if (options?.exitAfterSave) {
                 clearDraftsForCurrentScope();
-                setQuickEditModeState('none');
+                if (embeddedContext?.mode !== 'page') setQuickEditModeState('none');
                 notifyEmbeddedDocumentClosed();
             } else if (embeddedContext) {
                 setEmbeddedFeedback({ level: 'info', message: '没有未保存的更改' });
@@ -1184,6 +1231,7 @@ export const MarkdownViewer = React.forwardRef<MarkdownViewerHandle, MarkdownVie
 
         setIsSaving(true);
         if (embeddedContext) setEmbeddedFeedback({ level: 'info', message: '正在保存…' });
+        let closingPage = false;
         try {
             const { url, init } = buildSaveRequest(liveCurrentDoc.url, currentContent);
             const response = await fetch(url, init);
@@ -1221,8 +1269,9 @@ export const MarkdownViewer = React.forwardRef<MarkdownViewerHandle, MarkdownVie
             }
             if (options?.exitAfterSave) {
                 clearDraftsForCurrentScope();
-                setQuickEditModeState('none');
-                notifyEmbeddedDocumentClosed();
+                if (embeddedContext?.mode !== 'page') setQuickEditModeState('none');
+                const closed = notifyEmbeddedDocumentClosed();
+                closingPage = embeddedContext?.mode === 'page' && closed;
             }
             return true;
         } catch (error: any) {
@@ -1230,7 +1279,7 @@ export const MarkdownViewer = React.forwardRef<MarkdownViewerHandle, MarkdownVie
             if (embeddedContext) setEmbeddedFeedback({ level: 'error', message: error?.message || '保存失败' });
             return false;
         } finally {
-            setIsSaving(false);
+            if (!closingPage) setIsSaving(false);
         }
     }, [
         buildSaveRequest,
@@ -1914,7 +1963,7 @@ export const MarkdownViewer = React.forwardRef<MarkdownViewerHandle, MarkdownVie
             onKeyDownCapture={markCurrentEditorUserChange}
             onPasteCapture={markCurrentEditorUserChange}
             onDropCapture={markCurrentEditorUserChange}
-            onPointerDownCapture={markEditorToolbarUserChange}
+            onPointerDownCapture={markEditorPointerUserChange}
         >
             <div className="markdown-content">
                 <div>

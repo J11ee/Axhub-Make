@@ -18,10 +18,8 @@ function createEditor(options: {
     const probe = {} as MarkdownTableCommandProbe;
     const actionNames: MarkdownTableAction[] = [
         'insertTable',
-        'addRowBefore',
         'addRowAfter',
         'deleteRow',
-        'addColumnBefore',
         'addColumnAfter',
         'deleteColumn',
         'deleteTable',
@@ -62,10 +60,8 @@ describe('Markdown TableKit toolbar actions', () => {
     });
 
     it.each([
-        'addRowBefore',
         'addRowAfter',
         'deleteRow',
-        'addColumnBefore',
         'addColumnAfter',
         'deleteColumn',
         'deleteTable',

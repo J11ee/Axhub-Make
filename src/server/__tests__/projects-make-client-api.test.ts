@@ -1475,6 +1475,7 @@ describe('make-server make client project APIs', () => {
     const defaultRoot = createTempRoot();
     writeProjectMetadata(defaultRoot);
     const projectRoot = createTempRoot('axhub-make-client-runtime-patch-');
+    const registryHome = createTempRoot('axhub-make-client-runtime-patch-home-');
     writeMakeClientMarker(projectRoot, 'runtime-patch-client', 'Runtime Patch Client');
     writeMakeClientPackage(projectRoot);
     writeInstalledMakeClientDependencies(projectRoot);
@@ -1502,7 +1503,7 @@ describe('make-server make client project APIs', () => {
       };
       return child;
     });
-    const server = await startTestServer(defaultRoot);
+    const server = await startTestServer(defaultRoot, registryHome);
 
     try {
       const registerResponse = await fetch(`${server.origin}/api/projects/make/register-existing`, {
@@ -1531,6 +1532,9 @@ describe('make-server make client project APIs', () => {
           origin: 'http://localhost:51729',
         },
       });
+      const healthResponse = await fetch(`${server.origin}/api/health`);
+      const health = await healthResponse.json();
+      expect(readServerInfo(defaultRoot, 'admin', { homeDir: registryHome })).toEqual(health.server);
       expect(previewPluginSource).toContain('appendPreviewLoaderSearchParams');
       expect(previewPluginSource).not.toContain('annotationVersion');
       expect(previewPluginSource).not.toContain('createPreviewLoaderVersionSearchParam');

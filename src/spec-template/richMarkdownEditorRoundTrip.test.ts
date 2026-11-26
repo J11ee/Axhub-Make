@@ -1,5 +1,5 @@
 import { Editor } from '@tiptap/core';
-import { Markdown } from '@tiptap/markdown';
+import { Markdown } from './makeDocumentTableMarkdown';
 import { StarterKit } from './makeDocumentStarterKit';
 import { describe, expect, it } from 'vitest';
 import { MakeDocumentTableKit } from './makeDocumentTableKit';
@@ -61,6 +61,7 @@ describe('PRD Markdown color extensions', () => {
         expect(editor.commands.addColumnAfter()).toBe(true);
 
         const markdown = editor.getMarkdown();
+        expect(markdown).not.toContain('data-axhub-table-cell');
         const reopened = createEditor(markdown, 'markdown');
         const table = reopened.getJSON().content?.find((node: { type?: string }) => node.type === 'table');
         expect(table?.content).toHaveLength(3);
@@ -174,6 +175,130 @@ describe('PRD Markdown lists', () => {
     ])('normalizes %j to %j', (source, expected) => {
         const editor = createEditor(source, 'markdown');
         expect(editor.getMarkdown()).toBe(expected);
+        editor.destroy();
+    });
+});
+
+describe('Document table keyboard interaction', () => {
+    function paragraph(text: string) {
+        return { type: 'paragraph', content: [{ type: 'text', text }] };
+    }
+
+    function tableEditor() {
+        const list = {
+            type: 'bulletList',
+            content: ['parent', 'child'].map((text) => ({ type: 'listItem', content: [paragraph(text)] })),
+        };
+        return createEditor({
+            type: 'doc',
+            content: [paragraph('outside'), {
+                type: 'table',
+                content: [['A1', 'B1'], ['A2', 'B2']].map((row, index) => ({
+                    type: 'tableRow',
+                    content: row.map((text) => ({
+                        type: index === 0 ? 'tableHeader' : 'tableCell',
+                        content: text === 'A2' ? [list] : [paragraph(text)],
+                    })),
+                })),
+            }],
+        });
+    }
+
+    function textPos(editor: Editor, text: string) {
+        let position = -1;
+        editor.state.doc.descendants((node, pos) => {
+            if (node.text === text) position = pos;
+        });
+        expect(position).toBeGreaterThanOrEqual(0);
+        return position;
+    }
+
+    function press(editor: Editor, key: string, modifiers: Partial<KeyboardEvent> = {}) {
+        const event = { key, altKey: false, shiftKey: false, ctrlKey: false, metaKey: false, ...modifiers };
+        return editor.extensionManager.plugins.some((plugin) =>
+            plugin.props.handleKeyDown?.(editor.view, event as KeyboardEvent));
+    }
+
+    it('gives list indentation priority at the start, and jumps right from the same item at the end', () => {
+        const editor = tableEditor();
+        const before = editor.getJSON();
+        editor.commands.setTextSelection(textPos(editor, 'child'));
+        expect(press(editor, 'Tab')).toBe(true);
+        const parent = editor.getJSON().content[1].content[1].content[0].content[0].content[0];
+        expect(parent.content[1].content[0].content[0]).toEqual(paragraph('child'));
+        expect(press(editor, 'Tab', { shiftKey: true })).toBe(true);
+        expect(editor.getJSON()).toEqual(before);
+
+        editor.commands.setTextSelection(textPos(editor, 'child') + 'child'.length);
+        expect(press(editor, 'Tab')).toBe(true);
+        expect(editor.state.selection.from).toBe(textPos(editor, 'B2'));
+        expect(editor.getJSON()).toEqual(before);
+        editor.destroy();
+    });
+
+    it('does not jump when the first list item cannot be indented', () => {
+        const editor = tableEditor();
+        const before = editor.getJSON();
+        const position = textPos(editor, 'parent');
+        editor.commands.setTextSelection(position);
+        expect(press(editor, 'Tab')).toBe(true);
+        expect(editor.state.selection.from).toBe(position);
+        expect(editor.getJSON()).toEqual(before);
+        editor.destroy();
+    });
+
+    it('uses grid navigation when text is selected from the start of a list item', () => {
+        const editor = tableEditor();
+        const from = textPos(editor, 'child');
+        editor.commands.setTextSelection({ from, to: from + 2 });
+        expect(press(editor, 'Tab')).toBe(true);
+        expect(editor.state.selection.from).toBe(textPos(editor, 'B2'));
+        editor.destroy();
+    });
+
+    it.each([
+        ['B1', 'Tab', {}, 'B1'],
+        ['B2', 'Tab', {}, 'B2'],
+        ['A1', 'Tab', { shiftKey: true }, 'A1'],
+        ['B1', 'Tab', { shiftKey: true }, 'A1'],
+        ['B1', 'Enter', { altKey: true }, 'B2'],
+        ['B2', 'Enter', { altKey: true }, 'B2'],
+        ['B2', 'Enter', { altKey: true, shiftKey: true }, 'B1'],
+        ['B1', 'Enter', { altKey: true, shiftKey: true }, 'B1'],
+    ] as const)('handles %s %s %j within the grid', (from, key, modifiers, to) => {
+        const editor = tableEditor();
+        const before = editor.getJSON();
+        const start = textPos(editor, from) + 1;
+        editor.commands.setTextSelection(start);
+        expect(press(editor, key, modifiers)).toBe(true);
+        expect(editor.state.selection.from).toBe(from === to ? start : textPos(editor, to));
+        expect(editor.getJSON()).toEqual(before);
+        editor.destroy();
+    });
+
+    it.each([
+        ['A1', {}, ['paragraph', 'paragraph']],
+        ['A1', { shiftKey: true }, ['paragraph']],
+        ['child', {}, ['listItem', 'listItem', 'listItem']],
+    ] as const)('keeps Enter variants within the cell at %s %j', (text, modifiers, expected) => {
+        const editor = tableEditor();
+        editor.commands.setTextSelection(textPos(editor, text) + 1);
+        expect(press(editor, 'Enter', modifiers)).toBe(true);
+        const [header, body] = editor.getJSON().content[1].content;
+        const content = text === 'child' ? body.content[0].content[0].content : header.content[0].content;
+        expect(content.map((node: { type: string }) => node.type)).toEqual(expected);
+        if ('shiftKey' in modifiers) {
+            expect(content[0].content.map((node: { type: string }) => node.type))
+                .toEqual(['text', 'hardBreak', 'text']);
+        }
+        editor.destroy();
+    });
+
+    it('leaves table shortcuts available to the rest of the editor outside tables', () => {
+        const editor = tableEditor();
+        editor.commands.setTextSelection(textPos(editor, 'outside') + 1);
+        expect(press(editor, 'Tab')).toBe(false);
+        expect(press(editor, 'Enter', { altKey: true })).toBe(false);
         editor.destroy();
     });
 });
