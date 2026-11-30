@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { buildStartGuidePrompt } from './startGuidePrompt';
 
 function readContentAreaViewSource() {
   return readFileSync(resolve(__dirname, './ContentAreaView.tsx'), 'utf8');
@@ -83,8 +84,8 @@ describe('ContentAreaView Codex surface source', () => {
     expect(source).not.toContain('生成审批表单流程');
     expect(source).not.toContain('生成预约服务流程');
     expect(startGuideSegment).toContain('ariaLabel="原型生成能力"');
-    expect(startGuideSegment).toContain('const copyPrototypeStartCardPrompt = async (card: ThemeStartPromptCard) => {');
-    expect(startGuideSegment).toContain('const executePrototypeStartCardPrompt = async (card: ThemeStartPromptCard) => {');
+    expect(startGuideSegment).toContain('await copyStartCardPrompt(buildPrototypeStartCardPrompt(card))');
+    expect(startGuideSegment).toContain('await onExecutePrompt(buildPrototypeStartCardPrompt(card), {');
     expect(startGuideSegment).toContain("scene: 'start-guide-prototype-page'");
     expect(startGuideSegment).toContain('onExecutePrompt={executePrototypeStartCardPrompt}');
     expect(startGuideSegment).toContain('onExecutePrompt={executeResourceStartCardPrompt}');
@@ -92,6 +93,28 @@ describe('ContentAreaView Codex surface source', () => {
     expect(startGuideSegment).toContain('autoSend: false');
     expect(startGuideSegment).toContain('导入原型');
     expect(startGuideSegment).toContain('导入任意网页');
+  });
+
+  it('copies the full PRD prompt with page structure and source instructions in order', () => {
+    const prdCard = getSourceSegment(readContentAreaViewSource(), "id: 'prd-to-prototype'", "id: 'design-to-prototype'");
+    const prompt = prdCard.match(/prompt: '([^']+)'/u)?.[1] ?? '';
+    const instructionList = prdCard.match(/additionalInstruction: \[([\s\S]*?)\]\.join\('\\n\\n'\)/u)?.[1] ?? '';
+    const additionalInstruction = Array.from(instructionList.matchAll(/'([^']+)'/gu), ([, line]) => line).join('\n\n');
+
+    expect(buildStartGuidePrompt({
+      kind: 'prototype',
+      scene: 'page',
+      prompt,
+      additionalInstruction,
+      finalGuide: 'local-ai-acknowledgement',
+    })).toBe([
+      '根据我提供的 PRD 生成原型，梳理页面和主要流程。',
+      '请生成原型页面。',
+      '将新页面、表单、抽屉和独立业务状态拆成可单独预览的原型页。打开时直接呈现对应状态，保留原交互场景，例如对话结果卡片仍展示在对话窗口内。轻提示、气泡和简单确认留在原页交互。',
+      '在 Make 左侧页面树中按业务归属组织父子层级。有自身内容的父页面可点击预览，也可展开子页面；仅用于归类的层级使用文件夹。',
+      '确定原型目录后，将我提供的 PRD 正文完整保存为 .md 文件，放在该原型的 .spec/sources/ 目录，并在主规格的「参考资料」中记录相对路径。',
+      '请回复了解并等待用户发送需求。',
+    ].join('\n\n'));
   });
 });
 

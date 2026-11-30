@@ -15,12 +15,14 @@ export function buildStartGuidePrompt({
   kind,
   scene,
   prompt,
+  additionalInstruction,
   settings,
   finalGuide,
 }: {
   kind: CanvasAiStartKind;
   scene: CanvasAiScene;
   prompt: string;
+  additionalInstruction?: string;
   settings?: CanvasGenerationPromptSettings;
   finalGuide: CanvasGenerationFinalGuide;
 }): string {
@@ -30,7 +32,7 @@ export function buildStartGuidePrompt({
     : stripCanvasUpdateInstruction(configuredSystemPrompt);
   return appendCanvasGenerationPromptSettings({
     scene,
-    prompt: appendCanvasAiPrototypeStartSystemPrompt(prompt, systemPrompt),
+    prompt: appendCanvasAiPrototypeStartSystemPrompt(prompt, [systemPrompt, additionalInstruction].filter(Boolean).join('\n\n')),
     settings,
     finalGuide,
   });

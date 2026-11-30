@@ -215,11 +215,17 @@ const PLACEHOLDER_TEMPLATE_LIBRARY_CACHE_KEY = 'axhub:placeholder-template-libra
 const PLACEHOLDER_TEMPLATE_LIBRARY_CACHE_TTL_MS = 2 * 60 * 60 * 1000;
 const THEME_CATALOG_CACHE_KEY = 'axhub:start-guide-theme-catalogs:v1';
 type StartGuideKind = 'prototype' | 'resource' | 'design';
+type PrototypeStartPromptCard = ThemeStartPromptCard & { additionalInstruction?: string };
 const PROTOTYPE_START_PROMPT_CARDS = [
     {
         id: 'prd-to-prototype',
         title: '根据 PRD 生成原型',
         prompt: '根据我提供的 PRD 生成原型，梳理页面和主要流程。',
+        additionalInstruction: [
+          '将新页面、表单、抽屉和独立业务状态拆成可单独预览的原型页。打开时直接呈现对应状态，保留原交互场景，例如对话结果卡片仍展示在对话窗口内。轻提示、气泡和简单确认留在原页交互。',
+          '在 Make 左侧页面树中按业务归属组织父子层级。有自身内容的父页面可点击预览，也可展开子页面；仅用于归类的层级使用文件夹。',
+          '确定原型目录后，将我提供的 PRD 正文完整保存为 .md 文件，放在该原型的 .spec/sources/ 目录，并在主规格的「参考资料」中记录相对路径。',
+        ].join('\n\n'),
         icon: FileIcon,
     },
     {
@@ -258,7 +264,7 @@ const PROTOTYPE_START_PROMPT_CARDS = [
         prompt: '参照项目内 Apple 主题规范，生成智能家居控制 App 原型，包含家庭概览、设备快捷控制和房间切换。',
         icon: PencilRuler,
     },
-] as const satisfies readonly ThemeStartPromptCard[];
+] as const satisfies readonly PrototypeStartPromptCard[];
 const RESOURCE_START_PROMPT_CARDS = [
     {
         id: 'city-roaming-app-design',
@@ -1574,26 +1580,20 @@ function StartGuide({
         setThemeProgressiveLoadArmed(false);
         setThemePlatform(platform);
     };
-    const copyPrototypeStartCardPrompt = async (card: ThemeStartPromptCard) => {
-        const prompt = buildStartGuidePrompt({
+    const buildPrototypeStartCardPrompt = (card: PrototypeStartPromptCard) =>
+        buildStartGuidePrompt({
             kind: 'prototype',
             scene: 'page',
             prompt: card.prompt,
-            settings: undefined,
+            additionalInstruction: card.additionalInstruction,
             finalGuide: 'local-ai-acknowledgement',
         });
-        await copyStartCardPrompt(prompt);
+    const copyPrototypeStartCardPrompt = async (card: PrototypeStartPromptCard) => {
+        await copyStartCardPrompt(buildPrototypeStartCardPrompt(card));
     };
-    const executePrototypeStartCardPrompt = async (card: ThemeStartPromptCard) => {
+    const executePrototypeStartCardPrompt = async (card: PrototypeStartPromptCard) => {
         if (!onExecutePrompt) return;
-        const prompt = buildStartGuidePrompt({
-            kind: 'prototype',
-            scene: 'page',
-            prompt: card.prompt,
-            settings: undefined,
-            finalGuide: 'local-ai-acknowledgement',
-        });
-        const executed = await onExecutePrompt(prompt, {
+        const executed = await onExecutePrompt(buildPrototypeStartCardPrompt(card), {
             scene: 'start-guide-prototype-page',
             targetPath: draftActive ? null : prototypeIndexPath,
             autoSend: false,
