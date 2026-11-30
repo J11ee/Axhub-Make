@@ -53,7 +53,7 @@ import type {
     QuickEditSaveDraft,
 } from '@/common/quickEditSave';
 import type { AnnotationDocumentDirectoryNode } from '../../types';
-import { normalizePrototypePageTree } from '../../components/sidebar/prototypePageGroups';
+import { normalizePrototypePageTree } from '../../../common/prototypePageTree';
 import { type ExportAvailability } from '../../types/index-page.types';
 import {
     AXURE_BRIDGE_API_BASE_URL,

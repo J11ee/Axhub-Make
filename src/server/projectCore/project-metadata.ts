@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { normalizePrototypePageTree, type PrototypePageTreeNode } from '../../common/prototypePageTree.ts';
+
 import {
   getProjectMetadataPath,
   resolveProjectRoot,
@@ -47,6 +49,7 @@ export interface PrototypeResource {
   previewDisabled?: boolean;
   artifacts?: PrototypeResourceArtifacts;
   pages?: PrototypeResourcePage[];
+  pageTree?: PrototypePageTreeNode[];
   defaultPageId?: string;
   importReport?: Record<string, unknown>;
 }
@@ -354,6 +357,7 @@ function normalizePrototypeResources(value: unknown): PrototypeResource[] {
       const placeholderGuide = normalizePrototypePlaceholderGuide(item.placeholderGuide);
       const generationStatus = normalizePrototypeGenerationStatus(item.generationStatus);
       const pages = normalizePrototypeRoutePages(item.pages);
+      const pageTree = normalizePrototypePageTree(item.pageTree, pages);
       const requestedDefaultPageId = normalizePageId(item.defaultPageId);
       const defaultPageId = pages.some((page) => page.id === requestedDefaultPageId)
         ? requestedDefaultPageId
@@ -378,6 +382,7 @@ function normalizePrototypeResources(value: unknown): PrototypeResource[] {
         ...(item.previewDisabled === true ? { previewDisabled: true } : {}),
         ...(artifacts ? { artifacts } : {}),
         ...(pages.length > 0 ? { pages, defaultPageId } : {}),
+        ...(pageTree ? { pageTree } : {}),
         ...(importReport ? { importReport } : {}),
       };
     })

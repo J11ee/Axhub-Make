@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AnnotationDocumentDirectoryNode, AssistantContextV1, ItemData, PrototypePageTreeNode, TabType, ViewMode } from '../types';
+import type { AnnotationDocumentDirectoryNode, AssistantContextV1, ItemData, TabType, ViewMode } from '../types';
+import type { PrototypePageTreeNode } from '../../common/prototypePageTree';
 import { useCreateDialog } from '../hooks';
 import { useAssistantPanelController } from '../domains/assistant/hooks/useAssistantPanelController';
 import { usePreviewBridgeHost, type PreviewHostContext, type ResolvedPreviewNavigateTarget } from '../domains/preview/previewBridgeHost';

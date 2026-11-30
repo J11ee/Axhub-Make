@@ -447,6 +447,7 @@ export function normalizeProjectPrototypeResource(
         ...(placeholder ? { placeholderGuide: placeholderGuide || DEFAULT_PROTOTYPE_PLACEHOLDER_GUIDE } : {}),
         ...(generationStatus ? { generationStatus } : {}),
         ...(pages.length > 0 ? { pages, defaultPageId } : {}),
+        ...(Array.isArray(resource.pageTree) ? { pageTree: resource.pageTree as ItemData['pageTree'] } : {}),
     };
 }
 

@@ -4,8 +4,8 @@ import {
   buildPrototypePageSegments,
   findPrototypePageAncestorKeys,
   getPrototypePageBranchKeys,
-  normalizePrototypePageTree,
 } from './prototypePageGroups';
+import { normalizePrototypePageTree } from '../../../common/prototypePageTree';
 
 describe('prototype page groups', () => {
   it('keeps ungrouped pages flat and combines only adjacent matching groups', () => {

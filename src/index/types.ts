@@ -1,5 +1,6 @@
 import { MainIDEPreference } from '../common/ide';
 import type { AssistantCurrentFileValueV1 } from '../common/assistant-context/types';
+import type { PrototypePageTreeNode } from '../common/prototypePageTree';
 
 export interface DeviceConfig {
     id: string;
@@ -11,10 +12,6 @@ export interface DeviceConfig {
     ratio?: string;
     userAgent?: string;
 }
-
-export type PrototypePageTreeNode =
-    | { kind: 'group'; id: string; title: string; children: PrototypePageTreeNode[] }
-    | { kind: 'page'; id: string; children?: PrototypePageTreeNode[] };
 
 export interface ItemData {
     name: string;

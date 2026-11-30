@@ -1,8 +1,8 @@
+import { normalizePrototypePageTree } from '../common/prototypePageTree';
 import { FREE_PRD_PREFIX } from '../common/prdGit';
 import { buildPagePrdDirectory, pagePrdId, type PagePrdRecords } from '../common/pagePrd';
 import {
   buildPrototypePageSegments,
-  normalizePrototypePageTree,
   type PrototypePageItem,
   type PrototypePageSegment,
 } from '../index/components/sidebar/prototypePageGroups';

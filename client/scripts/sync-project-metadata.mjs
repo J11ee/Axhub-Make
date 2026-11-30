@@ -259,7 +259,7 @@ function isGeneratedEmptyPrototypePlaceholder(prototypeDir, indexFilePath) {
   return hasGeneratedPlaceholderSource(indexFilePath);
 }
 
-function getLiteralPropertyValue(objectLiteral, propertyName) {
+function getPropertyInitializer(objectLiteral, propertyName) {
   const property = objectLiteral.properties.find((candidate) => (
     ts.isPropertyAssignment(candidate)
     && (
@@ -267,13 +267,41 @@ function getLiteralPropertyValue(objectLiteral, propertyName) {
       || (ts.isStringLiteral(candidate.name) && candidate.name.text === propertyName)
     )
   ));
-  if (!property || !ts.isPropertyAssignment(property)) {
-    return null;
-  }
-  const initializer = property.initializer;
+  return property?.initializer;
+}
+
+function getLiteralPropertyValue(objectLiteral, propertyName) {
+  const initializer = getPropertyInitializer(objectLiteral, propertyName);
+  if (!initializer) return null;
   return ts.isStringLiteral(initializer) || ts.isNoSubstitutionTemplateLiteral(initializer)
     ? initializer.text.trim()
     : null;
+}
+
+function extractLiteralPageTree(array) {
+  if (!array || !ts.isArrayLiteralExpression(array)) return undefined;
+  const nodes = [];
+
+  for (const element of array.elements) {
+    if (!ts.isObjectLiteralExpression(element) || !element.properties.every(ts.isPropertyAssignment)) return undefined;
+    const kind = getLiteralPropertyValue(element, 'kind');
+    const id = getLiteralPropertyValue(element, 'id');
+    const childrenArg = getPropertyInitializer(element, 'children');
+    const children = extractLiteralPageTree(childrenArg);
+    if (id === null || (childrenArg && !children)) return undefined;
+
+    if (kind === 'page') {
+      nodes.push({ kind, id, ...(children ? { children } : {}) });
+    } else if (kind === 'group') {
+      const title = getLiteralPropertyValue(element, 'title');
+      if (title === null || !children) return undefined;
+      nodes.push({ kind, id, title, children });
+    } else {
+      return undefined;
+    }
+  }
+
+  return nodes;
 }
 
 function extractHashRouteFromCall(callExpression) {
@@ -304,9 +332,9 @@ function extractHashRouteFromCall(callExpression) {
   }
 
   const optionsArg = callExpression.arguments[1];
-  const requestedDefaultPageId = optionsArg && ts.isObjectLiteralExpression(optionsArg)
-    ? normalizePageId(getLiteralPropertyValue(optionsArg, 'defaultPageId'))
-    : '';
+  const options = optionsArg && ts.isObjectLiteralExpression(optionsArg) ? optionsArg : null;
+  const requestedDefaultPageId = options ? normalizePageId(getLiteralPropertyValue(options, 'defaultPageId')) : '';
+  const pageTree = options ? extractLiteralPageTree(getPropertyInitializer(options, 'pageTree')) : undefined;
   const defaultPageId = pages.some((page) => page.id === requestedDefaultPageId)
     ? requestedDefaultPageId
     : pages[0].id;
@@ -314,6 +342,7 @@ function extractHashRouteFromCall(callExpression) {
   return {
     pages,
     defaultPageId,
+    ...(pageTree?.length ? { pageTree } : {}),
   };
 }
 
@@ -548,7 +577,7 @@ function collectPrototypes(projectRoot, clientOrigin, options = {}) {
         ...(filePath ? { filePath } : {}),
         ...(specFilePath ? { specFilePath } : {}),
         ...(hasIndex && options.includeAbsoluteFilePaths !== false ? { absoluteFilePath: path.resolve(indexFile) } : {}),
-        ...(route ? { pages: route.pages, defaultPageId: route.defaultPageId } : {}),
+        ...route,
         ...(placeholder ? { placeholder: true, placeholderGuide: PROTOTYPE_PLACEHOLDER_GUIDE } : {}),
       };
       const artifacts = {

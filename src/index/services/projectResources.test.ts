@@ -33,6 +33,10 @@ describe('project resource frontend adapter', () => {
   });
 
   it('maps project metadata resources into the frontend model without components, data, or templates', () => {
+    const pageTree = [
+      { kind: 'page', id: 'dashboard', children: [{ kind: 'page', id: 'orders-list' }] },
+      { kind: 'page', id: 'customers' },
+    ];
     const bundle = normalizeProjectResourcesPayload({
       project: { id: 'client-project', name: 'Client Project' },
       resources: {
@@ -49,6 +53,7 @@ describe('project resource frontend adapter', () => {
               { id: 'orders-list', title: '订单列表', group: '订单管理' },
               { id: 'customers', title: '客户列表', group: '   ' },
             ],
+            pageTree,
             defaultPageId: 'dashboard',
             filePath: 'src/prototypes/home-page/index.tsx',
             absoluteFilePath: '/workspace/src/prototypes/home-page/index.tsx',
@@ -112,6 +117,7 @@ describe('project resource frontend adapter', () => {
 	          { id: 'orders-list', title: '订单列表', group: '订单管理' },
 	          { id: 'customers', title: '客户列表' },
 	        ],
+	        pageTree,
 	        defaultPageId: 'dashboard',
 	        specUrl: '',
         previewDisabled: false,

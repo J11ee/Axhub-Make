@@ -348,6 +348,42 @@ describe('make-server project APIs', () => {
     }
   });
 
+  it('preserves nested prototype page trees in both resource endpoints without a preview', async () => {
+    const projectRoot = createTempRoot();
+    writeMakeClientMarkerForProject(projectRoot, 'client-tree', 'Client Tree');
+    writeMakeClientPackageForProject(projectRoot);
+    const pageTree = [{
+      kind: 'group', id: 'orders', title: 'Orders',
+      children: [{ kind: 'page', id: 'list', children: [{ kind: 'page', id: 'detail' }] }],
+    }];
+    writeProjectMetadata(projectRoot, {
+      project: { id: 'client-tree', name: 'Client Tree' },
+      resources: {
+        prototypes: [{
+          id: 'orders',
+          name: 'orders',
+          title: 'Orders',
+          clientUrl: '/prototypes/orders',
+          pages: [{ id: 'list', title: 'List' }, { id: 'detail', title: 'Detail' }],
+          pageTree,
+        }],
+      },
+    });
+    const server = await startTestServer(projectRoot);
+
+    try {
+      await registerExistingMakeProject(server.origin, projectRoot);
+      const resources = await fetch(`${server.origin}/api/projects/client-tree/resources`);
+      const entries = await fetch(`${server.origin}/api/entries.json?projectId=client-tree`);
+      expect(resources.status).toBe(200);
+      expect(entries.status).toBe(200);
+      expect((await resources.json()).resources.prototypes[0].pageTree).toEqual(pageTree);
+      expect((await entries.json()).prototypes[0].pageTree).toEqual(pageTree);
+    } finally {
+      await server.close();
+    }
+  });
+
   it('reconciles project resources from the filesystem when serving resources', async () => {
     const projectRoot = createTempRoot();
     writeMakeClientMarkerForProject(projectRoot, 'client-a', 'Client A');

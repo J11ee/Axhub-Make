@@ -307,7 +307,13 @@ export default function EditedPrototype() {
       export const route = defineHashPageRoute([
         { id: 'dashboard', title: '工作台' },
         { id: 'orders-list', title: '订单列表', group: '订单管理' },
-      ], { defaultPageId: 'dashboard' });
+      ], {
+        defaultPageId: 'dashboard',
+        pageTree: [{
+          kind: 'group', id: 'orders', title: '订单管理',
+          children: [{ kind: 'page', id: 'dashboard', children: [{ kind: 'page', id: 'orders-list' }] }],
+        }],
+      });
     `);
 
     const metadata = buildMakeProjectMetadata(projectRoot, {
@@ -321,6 +327,10 @@ export default function EditedPrototype() {
         { id: 'orders-list', title: '订单列表', group: '订单管理' },
       ],
       defaultPageId: 'dashboard',
+      pageTree: [{
+        kind: 'group', id: 'orders', title: '订单管理',
+        children: [{ kind: 'page', id: 'dashboard', children: [{ kind: 'page', id: 'orders-list' }] }],
+      }],
     });
   });
 
@@ -335,7 +345,7 @@ export default function EditedPrototype() {
         { id: 'Dashboard', title: 'Bad Case' },
         { id: 'orders-list', title: '订单列表' },
         { id: dynamicId, title: 'Dynamic' },
-      ], { defaultPageId: 'Dashboard' });
+      ], { defaultPageId: 'Dashboard', pageTree: [{ kind: 'page', id: 'orders-list', children: dynamicChildren }] });
       export default function App() { return null; }
     `);
 
@@ -348,6 +358,7 @@ export default function EditedPrototype() {
       pages: [{ id: 'orders-list', title: '订单列表' }],
       defaultPageId: 'orders-list',
     });
+    expect(prototype).not.toHaveProperty('pageTree');
   });
 
   it('exposes beginner guide chapters as prototype route pages', () => {

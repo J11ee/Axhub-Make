@@ -28,6 +28,7 @@ function prototypeResourceToEntry(projectId: string, resource: ProjectMetadata['
     specFilePath: resource.specFilePath,
     artifacts: resource.artifacts,
     pages: resource.pages,
+    pageTree: resource.pageTree,
     defaultPageId: resource.defaultPageId,
     projectId,
     resourceId: resource.id,
