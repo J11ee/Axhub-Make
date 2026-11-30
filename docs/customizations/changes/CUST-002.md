@@ -59,4 +59,4 @@ Antigravity 后续基于同一份 Axure 导出实现了第二个路由样例。�
 
 验证涉及 `client/tests/metadata-sync.test.ts`、`src/server/__tests__/projects-api.test.ts`、`src/index/services/projectResources.test.ts` 和原有侧栏测试。管理端与接口测试 203 项通过。客户端两套测试 37 项通过，模板说明的基线文本比较在当前 Windows CRLF 检出中失败，页面树提取和路由测试均通过。当前项目的 `npm run metadata:sync` 成功。 本地管理端构建及重启通过，实际项目资源接口与兼容接口均返回两个分组和全部 42 个子页面。 浏览器侧栏和刷新由用户自行验收。
 
-回退时撤销本次记录对应的代码差异，恢复项目里的同步脚本，用原脚本重新生成项目元数据，并重新构建和启动管理端。当前改动未提交。
+回退时撤销提交 `ce1fd9c` 对应的代码差异，恢复项目里的同步脚本，用原脚本重新生成项目元数据，并重新构建和启动管理端。
