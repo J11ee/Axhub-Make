@@ -420,7 +420,10 @@ export default function PrdGitDialog({ projectId, targetPath, mode, onClose, pag
                 <div className="mt-3 space-y-3 pt-2 border-t">
                   <dl className="space-y-1 break-all text-xs text-muted-foreground">
                     <div><dt className="inline font-medium">本次 Git 提交：</dt><dd className="inline font-mono">{draft.commitHash}</dd></div>
-                    <div><dt className="inline font-medium">{draft.first ? '原型首次入库' : '上次成功导出'}的 Git 提交：</dt><dd className="inline font-mono">{draft.comparisonCommitHash ?? draft.previousCommitHash ?? '暂不可用'}</dd></div>
+                    <div><dt className="inline font-medium">差异比较基线：</dt><dd className="inline">{draft.initialBaseline === 'empty' ? '空状态' : draft.initialBaseline === 'copy' ? '复制完成时的快照'
+                      : draft.previousCommitHash ? '上次正式发布 · ' + draft.previousCommitHash
+                      : draft.comparisonCommitHash ? (draft.first ? '原型首次入库 · ' : '旧版 PRD 快照，原型首次入库 · ') + draft.comparisonCommitHash
+                        : '暂不可用'}</dd></div>
                   </dl>
 
                   {draft.recordPath && (

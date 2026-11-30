@@ -60,7 +60,7 @@ it('defaults to direct publication and downloads using the returned package ID',
 });
 
 it('opens secondary dialog, requests summary draft only then, and requires record ID and summary before publish', async () => {
-  const draft = { ...directDraft, id: 'summary-draft', needsSummary: true, prompt: '生成记录' };
+  const draft = { ...directDraft, id: 'summary-draft', initialBaseline: 'copy', needsSummary: true, prompt: '生成记录' };
   const fetcher = vi.fn().mockResolvedValueOnce(Response.json(directDraft))
     .mockResolvedValueOnce(Response.json(draft))
     .mockResolvedValueOnce(Response.json({ id: 'zip', releases: [] }));
@@ -74,6 +74,7 @@ it('opens secondary dialog, requests summary draft only then, and requires recor
   await act(async () => { recordButton()!.props.onClick(); });
   expect(fetcher).toHaveBeenCalledTimes(2);
   expect(query(fetcher.mock.calls[1][0]).get('mode')).toBe('summary');
+  expect(renderer.root.findAllByType('dd').flatMap(({ children }) => children)).toContain('复制完成时的快照');
 
   // 二级弹窗中，提交按钮初始为 disabled
   expect(submitSummaryButton()?.props.disabled).toBe(true);
@@ -98,8 +99,8 @@ it('opens secondary dialog, requests summary draft only then, and requires recor
 });
 
 it('allows direct export after returning from a summary with no changes', async () => {
-  const summaryDraft = { ...directDraft, id: 'summary-draft', commitHash: 'xyz', first: false, previousCommitHash: 'last-export',
-    comparisonCommitHash: 'last-export', releases: [{ commitHash: 'last-recorded' }], noChanges: true };
+  const summaryDraft = { ...directDraft, id: 'summary-draft', commitHash: 'xyz', first: false, previousCommitHash: 'last-recorded',
+    comparisonCommitHash: 'last-recorded', releases: [{ commitHash: 'last-recorded' }], noChanges: true };
   const fetcher = vi.fn().mockResolvedValueOnce(Response.json(directDraft))
     .mockResolvedValueOnce(Response.json(summaryDraft))
     .mockResolvedValueOnce(Response.json({ error: 'Git 提交或发布基线已变更，请重新读取差异并确认。' }, { status: 409 }))
@@ -110,8 +111,7 @@ it('allows direct export after returning from a summary with no changes', async 
   // 点击打开二级
   await act(async () => { recordButton()!.props.onClick(); });
   expect(query(fetcher.mock.calls[1][0]).get('mode')).toBe('summary');
-  expect(renderer.root.findAllByType('dd').flatMap(({ children }) => children)).toContain('last-export');
-  expect(renderer.root.findAllByType('dd').flatMap(({ children }) => children)).not.toContain('last-recorded');
+  expect(renderer.root.findAllByType('dd').flatMap(({ children }) => children)).toContain('上次正式发布 · last-recorded');
 
   // 无变化时提示当前原型没有可发布的变更，隐藏提交表单
   expect(renderer.root.findAllByType('p').some(({ children }) => children.includes('当前原型没有可发布的变更'))).toBe(true);

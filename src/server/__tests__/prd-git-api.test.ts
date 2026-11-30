@@ -9,6 +9,57 @@ import { diffPrdSnapshots } from '../prdGitDiff.ts';
 import { cleanupProjectApiTestRoots, createTempRoot, initGitRepo, registerProject, scopeProjectApiUrl, startTestServer, writeJson, writeProjectMetadata } from './projects-api.helpers.ts';
 
 const table = (...rows: string[]) => '# 表单字段\n\n| 字段 | 规则 |\n| --- | --- |\n' + rows.join('\n') + '\n';
+const fieldRows = (count: number) => Array.from({ length: count }, (_, index) => `| 字段 ${index + 1} | 必填 |`);
+
+function addedFieldNames({ changes }: Pick<PrdGitDraft, 'changes'>) {
+  return changes.flatMap(({ kind, after }) => {
+    const name = after?.cells?.[0];
+    return kind === 'add' && name?.startsWith('字段 ') ? [name] : [];
+  });
+}
+
+function agentRecord(draft: PrdGitDraft, summary = 'Agent 发布摘要') {
+  const prefix = '输出模板：';
+  const template = JSON.parse(draft.prompt.split('\n').find((line) => line.startsWith(prefix))!.slice(prefix.length));
+  template.release.versionName = '正式版本';
+  template.summary = summary;
+  return template;
+}
+
+function releaseClient(root: string, origin: string, prototypeId: string) {
+  const url = (action: string, params?: Record<string, string>) => scopeProjectApiUrl(root,
+    origin + PRD_GIT_API + '?' + new URLSearchParams({ action, path: 'prototypes/' + prototypeId, ...params }));
+  async function prepare(mode = 'summary'): Promise<PrdGitDraft> {
+    const response = await fetch(url('prepare', { mode }), { method: 'POST' });
+    const draft = await response.json();
+    expect(response.status, JSON.stringify(draft)).toBe(200);
+    return draft;
+  }
+  async function publish(draft: PrdGitDraft, mode = 'summary'): Promise<{ id: string; releases: PrdGitLedger['releases'] }> {
+    const body = { id: draft.id, summary: '正式发布', recordId: '' };
+    if (mode === 'summary') {
+      const record = agentRecord(draft);
+      writeJson(draft.recordPath!, record);
+      body.recordId = record.release.id;
+    }
+    const response = await fetch(url('publish', { id: draft.id, mode }), {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const result = await response.json();
+    expect(response.status, JSON.stringify(result)).toBe(200);
+    return result;
+  }
+  async function direct() {
+    const draft = await prepare('direct');
+    const result = await publish(draft, 'direct');
+    const response = await fetch(url('download', { id: result.id }));
+    expect(response.status).toBe(200);
+    const files = unzipSync(new Uint8Array(await response.arrayBuffer()));
+    expect(files['index.html']).toBeDefined();
+    return { commitHash: draft.commitHash, ...result };
+  }
+  return { prepare, publish, direct };
+}
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -16,7 +67,50 @@ afterEach(() => {
 });
 
 describe('page PRD release Git', () => {
-  it('skips deleted copy paths and retained release records when assigning an independent first release', async () => {
+  it('publishes all 14 fields of a blank prototype after multiple direct exports, including at the same commit', async () => {
+    const root = createTempRoot('axhub-blank-release-');
+    writeProjectMetadata(root, {
+      resourceWriteTargets: { prototypes: { type: 'project-relative-path', path: 'src/prototypes' } },
+    });
+    fs.mkdirSync(path.join(root, 'src/prototypes'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.gitignore'), '.axhub/make/\n');
+    await initGitRepo(root);
+    vi.stubEnv('AXHUB_MAKE_PRD_GIT', '1');
+    const server = await startTestServer(root);
+    try {
+      await registerProject(server.origin, root, path.basename(root));
+      const created = await fetch(scopeProjectApiUrl(root, server.origin + '/api/prototypes/create-placeholder'), { method: 'POST' });
+      const result = await created.json();
+      expect(created.status, JSON.stringify(result)).toBe(201);
+      const prototypeId: string = result.name;
+      const prototype = path.join(root, 'src/prototypes', prototypeId);
+      fs.writeFileSync(path.join(prototype, 'index.tsx'), 'export default function Form() { return "Form"; }');
+      writeJson(path.join(prototype, '.page-prds.json'), { default: `src/prototypes/${prototypeId}/form.md` });
+      const client = releaseClient(root, server.origin, prototypeId);
+      let directCommit: string | undefined;
+      for (const count of [5, 8, 14]) {
+        fs.writeFileSync(path.join(prototype, 'form.md'), table(...fieldRows(count)));
+        await execGit(['add', '--', '.gitignore', `src/prototypes/${prototypeId}`], root);
+        await execGit(['commit', '-m', `save ${count} fields`], root);
+        const direct = await client.direct();
+        expect(direct.releases).toEqual([]);
+        directCommit = direct.commitHash;
+      }
+      const draft = await client.prepare();
+      expect(draft).toMatchObject({ first: true, initialBaseline: 'empty', needsSummary: true, commitHash: directCommit,
+        prototypeChanges: [{ pageId: 'default', kind: 'add' }] });
+      expect(draft.comparisonCommitHash).toBeUndefined();
+      expect(draft.prompt).toContain('差异比较基线：空状态');
+      const { releases } = await client.publish(draft);
+      expect(releases).toHaveLength(1);
+      expect(addedFieldNames(releases[0])).toEqual(fieldRows(14).map((row) => row.split('|')[1].trim()));
+      expect(await client.prepare()).toMatchObject({ needsSummary: false, changes: [], commitHash: directCommit });
+    } finally {
+      await server.close();
+    }
+  }, 60_000);
+
+  it('compares a copy against its completed state and includes four fields across temporary exports before first release', async () => {
     const root = createTempRoot('axhub-copy-release-');
     const prototype = (id: string) => ({
       id, name: id, title: id, clientUrl: '/prototypes/' + id, filePath: `src/prototypes/${id}/index.tsx`,
@@ -33,6 +127,9 @@ describe('page PRD release Git', () => {
     fs.mkdirSync(path.dirname(path.join(root, deleted.filePath)), { recursive: true });
     fs.writeFileSync(path.join(root, source.filePath), 'export default function Home() { return null; }');
     fs.writeFileSync(path.join(root, deleted.filePath), 'export default function OldCopy() { return null; }');
+    const sourceDoc = path.join(root, 'src/prototypes/home/form.md');
+    fs.writeFileSync(sourceDoc, table(...fieldRows(9)));
+    writeJson(path.join(root, 'src/prototypes/home/.page-prds.json'), { default: 'src/prototypes/home/form.md' });
     await execGit(['add', '.'], root);
     await execGit(['commit', '-m', 'add previous prototypes'], root);
     const initial = (await execGit(['rev-parse', 'HEAD'], root)).stdout;
@@ -57,6 +154,7 @@ describe('page PRD release Git', () => {
       await execGit(['add', '-u'], root);
       await execGit(['commit', '-m', 'remove previous copy'], root);
 
+      fs.writeFileSync(sourceDoc, table(...fieldRows(10)));
       const response = await fetch(url('/api/prototypes/home/duplicate'), { method: 'POST' });
       expect(response.status).toBe(201);
       expect(await response.json()).toMatchObject({ id: 'home-copy3' });
@@ -68,27 +166,29 @@ describe('page PRD release Git', () => {
       expect(JSON.parse(fs.readFileSync(lapsedRelease, 'utf8'))).toEqual(ledger('home-copy2'));
       expect((await execGit(['log', '--format=%H', '--', 'src/prototypes/home-copy3'], root)).stdout).toBe('');
 
-      await execGit(['add', '--', 'src/prototypes/home-copy3'], root);
-      await execGit(['commit', '-m', 'save fresh copy'], root);
-      const firstCommit = (await execGit(['rev-parse', 'HEAD'], root)).stdout;
-      const prepared = await fetch(release('prepare', 'home-copy3'), { method: 'POST' });
-      const draft = await prepared.json();
-      expect(prepared.status, JSON.stringify(draft)).toBe(200);
-      expect(draft).toMatchObject({ first: true, comparisonCommitHash: firstCommit, releases: [] });
-      const direct = await fetch(release('prepare', 'home-copy3') + '&mode=direct', { method: 'POST' });
-      expect(direct.status).toBe(200);
-      const { id } = await direct.json();
-      const published = await fetch(release('publish', 'home-copy3') + '&mode=direct&id=' + encodeURIComponent(id), {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }),
-      });
-      expect(published.status, await published.text()).toBe(200);
-      expect(JSON.parse(fs.readFileSync(path.join(releaseDir, 'home-copy3/git.json'), 'utf8'))).toMatchObject({
-        lastPublishedCommitHash: firstCommit, releases: [],
-      });
+      fs.writeFileSync(sourceDoc, table(...fieldRows(20)));
+      const targetDir = path.join(root, 'src/prototypes/home-copy3');
+      fs.writeFileSync(path.join(targetDir, 'index.tsx'), 'export default function Home() { return "Edited copy"; }');
+      const client = releaseClient(root, server.origin, 'home-copy3');
+      for (const count of [12, 13, 14]) {
+        fs.writeFileSync(path.join(targetDir, 'form.md'), table(...fieldRows(count)));
+        await execGit(['add', '--', 'src/prototypes/home-copy3'], root);
+        await execGit(['commit', '-m', `save copy with ${count} fields`], root);
+        if (count < 14) expect((await client.direct()).releases).toEqual([]);
+      }
+      const draft = await client.prepare();
+      expect(draft).toMatchObject({ first: true, initialBaseline: 'copy', releases: [],
+        prototypeChanges: [{ pageId: 'default', kind: 'edit' }] });
+      expect(draft.comparisonCommitHash).toBeUndefined();
+      expect(draft.prompt).toContain('差异比较基线：复制完成时的快照');
+      const { releases } = await client.publish(draft);
+      expect(releases).toHaveLength(1);
+      expect(addedFieldNames(releases[0])).toEqual(['字段 11', '字段 12', '字段 13', '字段 14']);
+      expect(releases[0].changes).toHaveLength(4);
     } finally {
       await server.close();
     }
-  }, 30_000);
+  }, 60_000);
 
   it('keeps stable table rows on insert and compares unique field keys', () => {
     const page = (content: string) => ({ form: { path: 'form.md', content } });
@@ -184,13 +284,6 @@ describe('page PRD release Git', () => {
         expect(response.status, JSON.stringify(data)).toBe(200);
         return data;
       };
-      const agentRecord = (draft: PrdGitDraft, summary = 'Agent 发布摘要') => {
-        const prefix = '输出模板：';
-        const template = JSON.parse(draft.prompt.split('\n').find((line) => line.startsWith(prefix))!.slice(prefix.length));
-        template.release.versionName = '正式版本';
-        template.summary = summary;
-        return template;
-      };
       const publish = (draft: PrdGitDraft, summary: string, includeSource = true, recordId = agentRecord(draft).release.id) =>
         fetch(makeUrl('publish', draft.id, includeSource), {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: draft.id, summary, recordId }),
@@ -246,7 +339,7 @@ describe('page PRD release Git', () => {
       expect(fs.readFileSync(sharedRouter, 'utf8')).toBe(dirtyRouter);
       expect(fs.existsSync(path.join(path.dirname(manifest), 'drafts'))).toBe(false);
       expect(readLedger()).toMatchObject({ lastPublishedCommitHash: initialCommit, releases: [] });
-      expect(await prepare()).toMatchObject({ first: false, noChanges: true, previousCommitHash: initialCommit });
+      expect(await prepare()).toMatchObject({ first: true, comparisonCommitHash: initialCommit, changes: [] });
       await execGit(['add', 'unrelated.txt'], root);
       const pendingFile = path.join(prototype, 'pending.md');
       fs.writeFileSync(pendingFile, 'untracked inside the prototype');
@@ -262,12 +355,16 @@ describe('page PRD release Git', () => {
       fs.writeFileSync(doc, original);
       const legacyRelease = { id: 'legacy', previousId: null, first: true, publishedAt: '2025-01-01T00:00:00Z',
         summary: '旧发布', descriptions: {}, changes: [] };
-      const legacyBaseline = { form: { path: 'src/prototypes/home/form.md', content: '旧基线独有的文档正文' } };
+      const legacyBaseline = {
+        form: { path: 'src/prototypes/home/form.md', content: table('| X | Required |', '| Old legacy field | Previous |') },
+        settings: { path: 'src/common/release-notes.md', content: '# 外部需求\n' },
+        'document:free-doc': { path: 'src/prototypes/home/free.md', content: table('| Free | Original |') },
+      };
       // Simulate an existing project that has only the old, non-Git ledger.
       fs.unlinkSync(manifest);
       writeJson(legacyManifest, { schemaVersion: 1, prototypeId: 'home', baseline: legacyBaseline, releases: [legacyRelease] });
       const first = await prepare();
-      expect(first).toMatchObject({ first: true, needsSummary: true, changes: [], prototypeChanges: [] });
+      expect(first).toMatchObject({ first: false, needsSummary: true, changes: [{ pageId: 'form', kind: 'remove' }], prototypeChanges: [] });
       expect(first.releases).toEqual([legacyRelease]);
       const history = await (await fetch(makeUrl('history'))).json();
       expect(history.currentPrds.form).toEqual({ path: 'src/prototypes/home/form.md', missing: false });
@@ -315,10 +412,13 @@ describe('page PRD release Git', () => {
       fs.writeFileSync(doc, initialPrdChange);
       await save('repair build');
       const validFirst = await prepare();
-      expect(validFirst.changes).toMatchObject([{ pageId: 'form', kind: 'modify',
-        before: { cells: ['X', 'Required'] }, after: { cells: ['X', 'Revised before first release'] } }]);
+      expect(validFirst.changes).toMatchObject([
+        { pageId: 'form', kind: 'modify', before: { cells: ['X', 'Required'] }, after: { cells: ['X', 'Revised before first release'] } },
+        { pageId: 'form', kind: 'remove' },
+      ]);
       expect(validFirst.prototypeChanges?.map(({ kind }) => kind)).toEqual(['edit', 'edit']);
-      expect(validFirst.prompt).toContain('差异比较基线（原型首次入库）：' + initialCommit);
+      expect(validFirst.prompt).toContain('差异比较基线：旧版正式记录的 PRD 快照，原型源码以首次入库 Git 提交 ' + initialCommit);
+      expect(validFirst.prompt).toContain('previousDocuments');
       const direct = await prepareDirect();
       expect(direct.recordPath).toBeUndefined();
       expect((await prepare()).id).not.toBe(validFirst.id);
@@ -335,7 +435,7 @@ describe('page PRD release Git', () => {
       await execGit(['reset', 'HEAD', '--', 'unrelated.txt'], root);
       expect((await publish(validFirst, '重复提交')).status).toBe(409);
       expect(readLedger().releases).toMatchObject([legacyRelease, {
-        first: true, historySummary: 'Agent 发布摘要', summary: '首发摘要', commitHash: validFirst.commitHash,
+        first: false, historySummary: 'Agent 发布摘要', summary: '首发摘要', commitHash: validFirst.commitHash,
       }]);
       const firstExportedLedger = JSON.parse(strFromU8(firstZip['source/.prd-git/home/git.json'])) as PrdGitLedger;
       expect(firstExportedLedger.releases.at(-1)).toMatchObject({ historySummary: 'Agent 发布摘要', summary: '首发摘要' });
@@ -440,9 +540,10 @@ describe('page PRD release Git', () => {
         expect.objectContaining({ commitHash: added.commitHash }),
       ]) });
       expect(readLedger().releases.at(-1)?.commitHash).toBe(added.commitHash);
-      expect((await fetch(makeUrl('refresh', skipped.id))).status).toBe(409);
-      expect((await publish(skipped, '过期草稿')).status).toBe(409);
-      expect(await prepare()).toMatchObject({ noChanges: true, previousCommitHash: skipped.commitHash });
+      const refreshedAfterDirect = await fetch(makeUrl('refresh', skipped.id));
+      expect(refreshedAfterDirect.status).toBe(200);
+      expect(await refreshedAfterDirect.json()).toMatchObject({ previousCommitHash: added.commitHash, recordId: agentRecord(skipped).release.id });
+      expect(await prepare()).toMatchObject({ needsSummary: true, previousCommitHash: added.commitHash, commitHash: skipped.commitHash });
 
       fs.unlinkSync(path.join(prototype, 'renamed.md'));
       writeJson(directory, { documents: { nodes: [] } });
@@ -461,15 +562,19 @@ describe('page PRD release Git', () => {
       fs.writeFileSync(doc, withY);
       await save('remove A while retaining Y');
       const removed = await prepare();
-      expect(removed.previousCommitHash).toBe(latestDirectCommit);
-      expect(removed.prompt).toContain('差异比较基线（上次成功导出）：' + latestDirectCommit);
-      expect(removed.changes).toEqual([
-        expect.objectContaining({ pageId: 'form', kind: 'remove', location: '页面 PRD', anchor: expect.any(Object) }),
+      expect(removed.previousCommitHash).toBe(added.commitHash);
+      expect(removed.prompt).toContain('差异比较基线：上次正式发布的 Git 提交 ' + added.commitHash);
+      expect(removed.changes.filter(({ kind }) => kind === 'add')).toMatchObject([
+        { pageId: 'form', after: { cells: ['Y', 'Direct-only field'] } },
       ]);
+      expect(removed.changes.filter(({ kind }) => kind === 'remove')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ pageId: 'form', location: '页面 PRD', anchor: expect.any(Object) }),
+        expect.objectContaining({ pageId: 'document:free-doc' }),
+      ]));
       expect(removed.prototypeChanges).toEqual([]);
       await expectPublish(removed, '移除 A');
       const ledger = readLedger();
-      expect(ledger.releases.at(-1)?.comparisonCommitHash).toBe(latestDirectCommit);
+      expect(ledger.releases.at(-1)?.comparisonCommitHash).toBe(added.commitHash);
       const zip = await download(removed.id);
       const exportedLedger = JSON.parse(strFromU8(zip['source/.prd-git/home/git.json'])) as PrdGitLedger;
       expect(exportedLedger).toEqual({ schemaVersion: 1, prototypeId: 'home', releases: ledger.releases, baseline: {
@@ -479,8 +584,8 @@ describe('page PRD release Git', () => {
       expect(JSON.parse(fs.readFileSync(legacyManifest, 'utf8')).baseline).toEqual(legacyBaseline);
       expect(strFromU8(zip['source/form.md'])).toBe(withY);
       expect(strFromU8(zip['changes.html'])).toContain('移除 A');
-      expect(strFromU8(zip['changes.html'])).toContain('差异比较起点：' + latestDirectCommit);
-      expect(ledger.releases.at(-1)?.changes.find((change) => change.pageId === 'form')).not.toHaveProperty('before');
+      expect(strFromU8(zip['changes.html'])).toContain('差异比较起点：' + added.commitHash);
+      expect(ledger.releases.at(-1)?.changes.find((change) => change.pageId === 'form' && change.kind === 'remove')).not.toHaveProperty('before');
       expect(strFromU8(zip['changes.md'])).toContain(removed.commitHash);
       expect(strFromU8(zip['changes.md'])).toContain('移除 A');
       expect(strFromU8(zip['changes.md'])).not.toContain('Direct-only field');
@@ -493,8 +598,7 @@ describe('page PRD release Git', () => {
       expect(readLedger()).toEqual(ledger);
       await execGit(['checkout', '--detach', validFirst.commitHash], root);
       const olderRelease = await prepare();
-      expect(olderRelease).toMatchObject({ needsSummary: false, prompt: '' });
-      expect((await publish(olderRelease, '', true, 'duplicate')).status).toBe(409);
+      expect(olderRelease).toMatchObject({ needsSummary: true, commitHash: validFirst.commitHash, previousCommitHash: removed.commitHash });
       expect((await fs.promises.readFile(legacyManifest, 'utf8'))).toContain('旧发布');
       expect((await execGit(['worktree', 'list', '--porcelain'], root)).stdout.match(/^worktree /gm)).toHaveLength(1);
     } finally {

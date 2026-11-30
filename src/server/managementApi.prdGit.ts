@@ -9,9 +9,9 @@ import type { PagePrdRecords } from '../common/pagePrdRecords.ts';
 import { buildExportHtmlStaticFiles, type ExportHtmlOptions } from './exportHtmlArchive.ts';
 import { readJsonBody, sendFile, sendJson } from './http.ts';
 import { isResolvedProjectPathSafe } from './managementApi.projectRegistry.ts';
-import { getProjectExportsDir } from './projectCore/paths.ts';
 import { PRD_GIT_DRAFT_MAX_AGE } from './prdGitDraftCleanup.ts';
 import { diffPrdSnapshots } from './prdGitDiff.ts';
+import { prdGitPrototypeDir, readPrdGitInitialState, type ReleaseComparisonState } from './prdGitInitialState.ts';
 import { diffReleaseSource, readReleaseSource } from './prdGitSource.ts';
 import { readReleaseRecord, releaseRecordTemplate } from './prdGitRecord.ts';
 import { findInitialPrototypeCommit, PrdGitError, readReleaseDocuments, requireCleanReleaseHead, withReleaseWorktree } from './prdGitWorkspace.ts';
@@ -66,7 +66,7 @@ async function writeArchive(file: string, options: ExportHtmlOptions) {
 export async function handlePrdGit(req: IncomingMessage, res: ServerResponse, url: URL, context: Context) {
   const { projectRoot, sourceFile, prototypeId, targetPath, exportOptions, attachment } = context;
   const prototypeDir = path.dirname(sourceFile);
-  const dir = path.join(getProjectExportsDir(projectRoot), 'prd-git', prototypeId);
+  const dir = prdGitPrototypeDir(projectRoot, prototypeId);
   const filePath = path.join(dir, 'git.json');
   const legacyPath = path.join(prototypeDir, PRD_GIT_DIR, prototypeId, 'git.json');
   const relativePrototype = path.relative(projectRoot, prototypeDir).split(path.sep).join('/');
@@ -117,20 +117,22 @@ export async function handlePrdGit(req: IncomingMessage, res: ServerResponse, ur
     }
     const commitHash = await requireCleanReleaseHead(projectRoot, relativePrototype);
     const latest = ledger.releases.at(-1);
-    const existingRelease = ledger.releases.find((release) => release.commitHash === commitHash);
+    const existingRelease = latest?.commitHash === commitHash ? latest : undefined;
     const alreadyReleased = Boolean(existingRelease);
     const previousId = latest?.id ?? null;
     const mode = url.searchParams.get('mode') ?? 'summary';
     if (mode !== 'summary' && mode !== 'direct') throw new PrdGitError('发布方式无效');
     const direct = mode === 'direct';
-    const previousCommitHash = ledger.lastPublishedCommitHash ?? [...ledger.releases].reverse().find((release) => !!release.commitHash)?.commitHash;
-    const first = !previousCommitHash;
-    const comparisonCommitHash = previousCommitHash ?? (direct || alreadyReleased ? undefined
+    const previousCommitHash = latest?.commitHash;
+    const first = !latest;
+    const initial = first && !direct ? readPrdGitInitialState(projectRoot, prototypeId) : undefined;
+    const comparisonCommitHash = direct ? undefined : previousCommitHash ?? (initial ? undefined
       : await findInitialPrototypeCommit(projectRoot, commitHash, relativeEntry));
+    const savedPreviousPrds = initial?.kind === 'copy' || Boolean(latest && !previousCommitHash);
     const releaseId = existingRelease ? existingRelease.id
       : createHash('sha256').update(JSON.stringify([previousId, commitHash])).digest('hex');
-    const contextId = createHash('sha256').update(JSON.stringify([releaseId, includeSource, previousCommitHash, comparisonCommitHash])).digest('hex');
-    const directId = createHash('sha256').update(JSON.stringify([prototypeId, commitHash, previousId, previousCommitHash, includeSource, mode])).digest('hex');
+    const contextId = createHash('sha256').update(JSON.stringify([releaseId, includeSource, previousCommitHash, comparisonCommitHash, initial?.kind])).digest('hex');
+    const directId = createHash('sha256').update(JSON.stringify([prototypeId, commitHash, previousId, includeSource, mode])).digest('hex');
     const draftId = direct ? directId : action === 'prepare'
       ? createHash('sha256').update(randomUUID()).digest('hex') : id;
     if (publishing && !direct && alreadyReleased) {
@@ -145,10 +147,19 @@ export async function handlePrdGit(req: IncomingMessage, res: ServerResponse, ur
       source: await readReleaseSource(checkout, relativeEntry, relativePrototype, commit),
     }));
     const snapshot = await readSnapshot(commitHash);
-    const before = !direct && !alreadyReleased && comparisonCommitHash && comparisonCommitHash !== commitHash
-      ? await readSnapshot(comparisonCommitHash).catch((error: unknown) => {
-        throw new PrdGitError('读取差异比较基线失败，请确认其提交仍在本项目 Git 中。' + (error instanceof Error ? ' ' + error.message : ''), 409);
-      }) : snapshot;
+    let before: ReleaseComparisonState = snapshot;
+    if (!direct && !alreadyReleased) {
+      if (initial?.kind === 'empty') {
+        before = { records: {}, documentTitles: {} };
+      } else if (initial?.kind === 'copy') {
+        before = initial.snapshot;
+      } else if (comparisonCommitHash && comparisonCommitHash !== commitHash) {
+        before = await readSnapshot(comparisonCommitHash).catch((error: unknown) => {
+          throw new PrdGitError('读取差异比较基线失败，请确认其提交仍在本项目 Git 中。' + (error instanceof Error ? ' ' + error.message : ''), 409);
+        });
+      }
+      if (latest && !previousCommitHash) before = { ...before, records: ledger.baseline };
+    }
     const changes = direct ? [] : diffPrdSnapshots(before.records, snapshot.records);
     const { files, prototypeChanges } = direct ? { files: [], prototypeChanges: [] } : diffReleaseSource(before.source, snapshot.source);
     const relatedPaths = [...new Set([
@@ -161,13 +172,13 @@ export async function handlePrdGit(req: IncomingMessage, res: ServerResponse, ur
     if (missing) throw new PrdGitError('提交中的需求文件缺失：' + missing.path);
     const prototypeName = snapshot.source.name ?? prototypeId;
     const noChanges = !direct && !first && !alreadyReleased && files.length === 0 && changes.length === 0
-      && prototypeChanges.length === 0 && before.source.name === snapshot.source.name;
+      && prototypeChanges.length === 0 && before.source?.name === snapshot.source.name;
     const needsSummary = !direct && !alreadyReleased && !noChanges;
     const pages: PrdGitPage[] = [...snapshot.source.pages.values()].map(({ id, title, group }) => ({ id, title, group }));
     const currentTitles = prdGitPageTitles(pages);
     const previousTitles = new Map([
       ...ledger.releases.flatMap((release) => Object.entries(release.pageTitles ?? {})),
-      ...prdGitPageTitles([...before.source.pages.values()]),
+      ...prdGitPageTitles([...(before.source?.pages.values() ?? [])]),
     ]);
     for (const [key, title] of Object.entries(before.documentTitles)) snapshot.documentTitles[key] ??= title;
     const affectedPages = new Set([
@@ -201,12 +212,14 @@ export async function handlePrdGit(req: IncomingMessage, res: ServerResponse, ur
       if (action === 'prepare' && needsSummary) {
         fs.mkdirSync(draftDir, { recursive: true });
         writeAtomic(diffFile, { id: draftId, contextId, first, prototypeId, prototypeName, generatedAt, previousId, commitHash, previousCommitHash,
-          comparisonCommitHash,
+          comparisonCommitHash, initialBaseline: initial?.kind,
           changes, prototypeChanges, files: releaseFiles, pageTitles, documents: snapshot.records,
-          previousDocumentPaths: Object.fromEntries(Object.entries(before.records).map(([key, { path }]) => [key, path])) });
+          previousDocumentPaths: Object.fromEntries(Object.entries(before.records).map(([key, { path }]) => [key, path])),
+          ...(savedPreviousPrds ? { previousDocuments: before.records } : {}) });
       }
       const draft: PrdGitDraft = {
         id: draftId, first, commitHash, previousCommitHash, comparisonCommitHash, changes, files: releaseFiles, needsSummary, prototypeChanges,
+        initialBaseline: initial?.kind,
         ...(noChanges ? { noChanges } : {}),
         ...(needsSummary ? { recordPath: summaryFile } : {}),
         filePath, releases: ledger.releases, currentPrds: currentPrdReferences(snapshot.records),
@@ -216,14 +229,22 @@ export async function handlePrdGit(req: IncomingMessage, res: ServerResponse, ur
           '项目根目录：' + projectRoot,
           '当前原型：' + prototypeName + '（' + prototypeId + '）',
           '本次 Git 提交：' + commitHash,
-          '差异比较基线（' + (first ? '原型首次入库' : '上次成功导出') + '）：' + comparisonCommitHash,
+          '差异比较基线：' + (initial?.kind === 'empty' ? '空状态'
+            : initial?.kind === 'copy' ? '复制完成时的快照'
+            : previousCommitHash ? '上次正式发布的 Git 提交 ' + previousCommitHash
+            : latest ? '旧版正式记录的 PRD 快照，原型源码以首次入库 Git 提交 ' + comparisonCommitHash + ' 为起点'
+            : '原型首次入库 Git 提交 ' + comparisonCommitHash),
           '差异及本次 PRD 快照：' + diffFile,
-          '使用只读 git show 和 git diff 查看固定提交中列出的原型文件，说明用户可感知的功能或交互变化。',
+          comparisonCommitHash
+            ? '使用只读 git show 和 git diff 查看固定提交中列出的原型文件，说明用户可感知的功能或交互变化。'
+            : '可以用只读 git show 查看本次固定提交的原型文件。按差异文件的 prototypeChanges 和 changes 说明变化。',
           '按页面归组。每页先写原型变化，再紧跟该页 PRD 变化。原型简述只写页面行为，PRD 简述只写需求文档的实际差异；独立 PRD 写入 freeDocuments。',
           '先阅读变更前后的 PRD，把同一页或同一独立文档中属于同一业务事项的差异合并为一条。字段名与字段说明合写，新加的一节及其按钮占位项合写；独立变化的业务规则分别写，条数随实际变化决定。',
           '每条用一句简洁的话说明文档改了什么。只有名称或占位时，如实说明规则待补充。比如关联类型列及其显示说明合成「补充列表中关联类型列的说明」，交互说明标题和三个按钮占位合成「在交互说明中补充启用、禁用、流程设计三个按钮条目，具体操作规则待补充」。',
-          '对移除的 PRD 条目，按差异比较基线读取对应 Markdown，并用前后锚点定位。连续删除项按旧文档顺序对应。只写业务简述，禁止摘抄或复原删除原文。',
-          '首发概括交付范围。概括共用组件的变化和影响。忽略纯排版、注释及其他原型的改动。',
+          '对移除的 PRD 条目，' + (savedPreviousPrds ? '读取差异文件 previousDocuments 中的基线 Markdown'
+            : '按差异比较基线读取对应 Markdown') + '，并用前后锚点定位。连续删除项按旧文档顺序对应。只写业务简述，禁止摘抄或复原删除原文。',
+          (initial?.kind === 'copy' ? '首发只概括复制完成后的变化。' : '首发概括交付范围。')
+            + '概括共用组件的变化和影响。忽略纯排版、注释及其他原型的改动。',
           '只写入以下路径，保留提交、源码、PRD 和正式发布记录。版本名称和摘要不能为空。',
           '摘要输出路径：' + summaryFile,
           '按此三段结构写入严格 JSON。保留版本身份、页面和分类，填写版本名称、摘要和原型简述。每个页面或独立文档的 prd 数组可以归并为较少的条目，每条填写 description 和 changeIds，将其对应的原始差异 ID 写入 changeIds。每个 ID 必须在所属页面或文档内恰好使用一次。',
@@ -247,7 +268,7 @@ export async function handlePrdGit(req: IncomingMessage, res: ServerResponse, ur
       return;
     }
 
-    if (!direct && !needsSummary) throw new PrdGitError('相对上次成功导出，当前原型与 PRD 没有可登记的变化。', 409);
+    if (!direct && !needsSummary) throw new PrdGitError('相对正式发布比较基线，当前原型与 PRD 没有可登记的变化。', 409);
     const body = await readJsonBody(req).catch(() => { throw new PrdGitError('发布确认请求格式无效。'); });
     if ((!direct && !preparedAt) || body?.id !== draftId) throw new PrdGitError('发布准备已过期，请重新读取差异。', 409);
     const updated: PrdGitLedger = { ...ledger, lastPublishedCommitHash: commitHash };

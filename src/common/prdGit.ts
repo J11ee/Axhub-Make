@@ -85,6 +85,7 @@ export interface PrdGitLedger {
   prototypeId: string;
   baseline: PagePrdRecords;
   releases: PrdGitRelease[];
+  /** Last successful HTML export, including direct exports. */
   lastPublishedCommitHash?: string;
 }
 
@@ -101,6 +102,7 @@ export interface PrdGitDraft extends PrdGitHistory {
   commitHash: string;
   previousCommitHash?: string;
   comparisonCommitHash?: string;
+  initialBaseline?: 'empty' | 'copy';
   files: string[];
   prototypeChanges?: PrdGitRelease['prototypeChanges'];
   recordId?: string;
