@@ -442,35 +442,33 @@ function isFunctionLikeNode(node: ts.Node): boolean {
     || ts.isSetAccessorDeclaration(node);
 }
 
-function findReturnJsxSpan(
+type JsxSpan = { start: number; end: number };
+
+function findReturnJsxSpans(
   sourceFile: ts.SourceFile,
   root: ts.Node,
-): { start: number; end: number } | null {
-  let result: { start: number; end: number } | null = null;
+): JsxSpan[] {
+  const spans: JsxSpan[] = [];
   const visit = (node: ts.Node) => {
-    if (result) {
-      return;
-    }
     if (node !== root && isFunctionLikeNode(node)) {
       return;
     }
-    if (ts.isReturnStatement(node) && node.expression) {
-      result = findJsxSpanFromExpression(sourceFile, node.expression);
-      if (result) {
-        return;
-      }
+    if (ts.isReturnStatement(node)) {
+      const span = node.expression && findJsxSpanFromExpression(sourceFile, node.expression);
+      if (span) spans.push(span);
+      return;
     }
     ts.forEachChild(node, visit);
   };
   visit(root);
-  return result;
+  return spans;
 }
 
 function hasDefaultModifier(node: { modifiers?: ts.NodeArray<ts.ModifierLike> }): boolean {
   return Boolean(node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword));
 }
 
-function findDefaultComponentJsxSpan(indexSource: string): { start: number; end: number } | null {
+function findDefaultComponentJsxSpans(indexSource: string): JsxSpan[] {
   const sourceFile = ts.createSourceFile('index.tsx', indexSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let defaultExportName = '';
   let defaultFunction: ts.FunctionDeclaration | null = null;
@@ -486,16 +484,16 @@ function findDefaultComponentJsxSpan(indexSource: string): { start: number; end:
   }
 
   if (defaultFunction) {
-    return findReturnJsxSpan(sourceFile, defaultFunction);
+    return findReturnJsxSpans(sourceFile, defaultFunction);
   }
 
   if (!defaultExportName) {
-    return null;
+    return [];
   }
 
   for (const statement of sourceFile.statements) {
     if (ts.isFunctionDeclaration(statement) && statement.name?.text === defaultExportName) {
-      return findReturnJsxSpan(sourceFile, statement);
+      return findReturnJsxSpans(sourceFile, statement);
     }
     if (!ts.isVariableStatement(statement)) {
       continue;
@@ -507,26 +505,23 @@ function findDefaultComponentJsxSpan(indexSource: string): { start: number; end:
       const initializer = declaration.initializer;
       if (ts.isArrowFunction(initializer)) {
         if (ts.isBlock(initializer.body)) {
-          return findReturnJsxSpan(sourceFile, initializer.body);
+          return findReturnJsxSpans(sourceFile, initializer.body);
         }
-        return findJsxSpanFromExpression(sourceFile, initializer.body);
+        const span = findJsxSpanFromExpression(sourceFile, initializer.body);
+        return span ? [span] : [];
       }
       if (ts.isFunctionExpression(initializer)) {
-        return findReturnJsxSpan(sourceFile, initializer);
+        return findReturnJsxSpans(sourceFile, initializer);
       }
     }
   }
 
-  return null;
+  return [];
 }
 
 function getLineIndentAt(indexSource: string, offset: number): string {
   const lineStart = indexSource.lastIndexOf('\n', offset - 1) + 1;
   return indexSource.slice(lineStart, offset).match(/^\s*/u)?.[0] ?? '';
-}
-
-function indentBlock(text: string, indent: string): string {
-  return text.split('\n').map((line) => `${indent}${line}`).join('\n');
 }
 
 function createAnnotationViewerJsx(pageId: string, indent: string): string {
@@ -563,22 +558,24 @@ function injectAnnotationViewer(indexSource: string, pageId: string): string {
     return indexSource;
   }
 
-  const span = findDefaultComponentJsxSpan(indexSource);
-  if (!span) {
+  const spans = findDefaultComponentJsxSpans(indexSource);
+  if (spans.length === 0) {
     throw new Error('Unable to enable annotation automatically: default prototype component must return JSX');
   }
 
-  const baseIndent = getLineIndentAt(indexSource, span.start);
-  const childIndent = `${baseIndent}  `;
-  const expressionText = indexSource.slice(span.start, span.end);
-  const replacement = [
-    '<>',
-    indentBlock(expressionText, childIndent),
-    createAnnotationViewerJsx(pageId, childIndent),
-    `${baseIndent}</>`,
-  ].join('\n');
-
-  return `${indexSource.slice(0, span.start)}${replacement}${indexSource.slice(span.end)}`;
+  let nextSource = indexSource;
+  for (const span of spans.reverse()) {
+    const baseIndent = getLineIndentAt(indexSource, span.start);
+    const childIndent = `${baseIndent}  `;
+    const replacement = [
+      '<>',
+      `${childIndent}${indexSource.slice(span.start, span.end)}`,
+      createAnnotationViewerJsx(pageId, childIndent),
+      `${baseIndent}</>`,
+    ].join('\n');
+    nextSource = `${nextSource.slice(0, span.start)}${replacement}${nextSource.slice(span.end)}`;
+  }
+  return nextSource;
 }
 
 function buildAnnotationViewerIndex(

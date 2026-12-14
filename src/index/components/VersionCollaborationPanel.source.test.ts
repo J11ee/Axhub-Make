@@ -21,13 +21,17 @@ describe('version collaboration source contracts', () => {
     expect(managerSource).toContain('preview?: VersionManagerPreviewState');
   });
 
-  it('anchors prototype Git management in a compact popover', () => {
-    const source = readSource('PrototypeVersionPopover.tsx');
-    expect(source).toContain('<Popover open={open} onOpenChange={onOpenChange}>');
-    expect(source).toContain('<PopoverTrigger asChild>');
-    expect(source).toContain('<VersionManagerContent');
-    expect(source).toContain('w-[min(420px,calc(100vw-24px))]');
-    expect(source).toContain('max-h-[min(680px,calc(100vh-6rem))]');
+  it('opens the centered prototype version dialog with Git and formal release records', () => {
+    const trigger = readSource('PrototypeVersionPopover.tsx');
+    const dialog = readSource('PrototypeHistoryDialog.tsx');
+    expect(trigger).toContain('<Dialog open={open} onOpenChange={onOpenChange}>');
+    expect(trigger).toContain('<DialogTrigger asChild>');
+    expect(trigger).toContain('<PrototypeVersionDialogContent');
+    expect(dialog).toContain('<VersionManagerContent');
+    expect(dialog).toContain('max-w-[1120px]');
+    expect(dialog).toContain('h-[80vh]');
+    expect(dialog).toContain('Git 提交记录');
+    expect(dialog).toContain('正式发布记录');
   });
 
   it('uses OpenPencil Git title, empty-state, commit, and history copy', () => {
@@ -64,9 +68,9 @@ describe('version collaboration source contracts', () => {
     expect(source).toContain('<Upload className="h-3.5 w-3.5" />} 推送');
     expect(source).toContain('disabled={!hasConfiguredRemote || !hasOutgoing || isBusy || !canWriteViewedBranch}');
     expect(source).not.toContain('aria-label="推送"');
-    expect(source).toContain('<TooltipContent side="bottom">远端仓库</TooltipContent>');
-    expect(source).toContain('<TooltipContent side="bottom">关闭</TooltipContent>');
-    expect(source).toContain('<TooltipContent side="top">刷新版本状态</TooltipContent>');
+    expect(source).toContain('<TooltipContent side="bottom" className="z-[210]">远端仓库</TooltipContent>');
+    expect(source).toContain('<TooltipContent side="bottom" className="z-[210]">关闭</TooltipContent>');
+    expect(source).toContain('<TooltipContent side="top" className="z-[210]">刷新版本状态</TooltipContent>');
     expect(source).not.toContain('没有需要推送的内容 — 已是最新');
   });
 
@@ -82,12 +86,12 @@ describe('version collaboration source contracts', () => {
     }
     expect(source).toContain("scope: isProjectScope ? 'workspace' : 'prototype'");
     expect(source).toContain('status: workspaceStatus');
-    expect(source).toContain("targetName: String(item?.displayName || item?.title || item?.name || '').trim()");
+    expect(source).toContain(`targetName: String(item?.displayName || (item && 'title' in item ? item.title : '') || item?.name || '').trim()`);
     expect(workspaceSource).toContain("scope: 'workspace',\n                status,");
     expect(source).toContain('disabled={isBusy || copyingCommitPrompt}');
-    expect(source).toContain('<TooltipContent side="top">复制版本记录提示词</TooltipContent>');
+    expect(source).toContain('<TooltipContent side="top" className="z-[210]">复制版本记录提示词</TooltipContent>');
     expect(source).toContain('<Sparkles className="h-3.5 w-3.5" />');
-    expect(source).toContain('className="flex items-center justify-end gap-1.5 pt-2"');
+    expect(source).toContain('className="flex flex-wrap items-center gap-2 pt-2"');
     expect(source).not.toContain('absolute right-1.5 top-1.5 h-7 w-7');
     expect(source).not.toContain('p-0 pr-10 text-xs leading-relaxed');
   });
@@ -101,7 +105,7 @@ describe('version collaboration source contracts', () => {
     expect(source).toContain('<div className="ml-auto flex shrink-0 items-center gap-1">');
     expect(source).not.toContain('<GitBranch className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />');
     expect(source).toContain('max-w-[240px] border-0 bg-transparent px-0 text-[11px]');
-    expect(source).toContain('<SelectContent align="start" className="w-64">');
+    expect(source).toContain('<SelectContent align="start" className="z-[220] w-64">');
     expect(source).not.toContain('<Tabs defaultValue="local"');
     expect(source).not.toContain('<TabsTrigger value="online"');
     expect(source).not.toContain('<SectionCard title="Git"');
@@ -132,7 +136,7 @@ describe('version collaboration source contracts', () => {
     expect(source).toContain("window.open(resolvePrototypeVersionPreviewUrl(item, commit.prototypeUrl), '_blank', 'noopener,noreferrer');");
     expect(source).toContain("withProjectScope('/api/git/build-version', projectScope)");
     expect(source).toContain('aria-label="预览历史版本"');
-    expect(source).toContain('<TooltipContent side="top">预览历史版本</TooltipContent>');
+    expect(source).toContain('<TooltipContent side="top" className="z-[210]">预览历史版本</TooltipContent>');
     expect(source).toContain('<Eye className="h-3.5 w-3.5" />');
     expect(source).toContain('aria-label="恢复"');
     expect(source).toContain('git.history.restoreButton');
@@ -154,7 +158,9 @@ describe('version collaboration source contracts', () => {
     expect(source).toContain("withProjectScope('/api/git/restore', projectScope)");
     expect(source).toContain('path: targetPath || undefined');
     expect(source).toContain('branch: branchOverride || undefined');
-    expect(source).toContain('apiService.commitGitWorkspace(commitMessage.trim(), projectScope, { path: targetPath })');
+    expect(source).toContain('apiService.commitGitWorkspace(commitMessage.trim(), projectScope, {');
+    expect(source).toContain('record: recordCommit');
+    expect(source).toContain('committedHash: pendingRecording?.hash');
     expect(source).toContain('apiService.fetchGitWorkspace(projectScope)');
     expect(source).toContain('apiService.syncDownGitWorkspace(projectScope)');
     expect(source).toContain('apiService.pushGitWorkspace(projectScope)');
@@ -165,7 +171,8 @@ describe('version collaboration source contracts', () => {
     const panelSource = readSource('VersionCollaborationPanel.tsx');
     const managerSource = readSource('VersionManager.tsx');
     expect(cardsSource).toContain('export function VersionCommitRow(');
-    expect(panelSource).toContain('VersionCommitRow');
+    expect(panelSource).toContain('<GitRecordingHistory');
+    expect(readSource('GitRecordingHistory.tsx')).toContain('<VersionCommitRow');
     expect(managerSource).toContain('<VersionCommitRow');
     expect(managerSource).not.toContain('<VersionCommitCard');
   });
@@ -188,7 +195,7 @@ describe('version collaboration source contracts', () => {
     const source = readSource('VersionManager.tsx');
     expect(source).toContain('const hasConfiguredRemote = Boolean(workspaceStatus?.remote?.url);');
     expect(source).toContain('aria-label="远端仓库"');
-    expect(source).toContain('<TooltipContent side="bottom">远端仓库</TooltipContent>');
+    expect(source).toContain('<TooltipContent side="bottom" className="z-[210]">远端仓库</TooltipContent>');
     expect(source).toContain('<GitFork className="h-4 w-4" />');
     expect(source).toContain('hasConfiguredRemote ? (');
     expect(source).toContain('<DropdownMenuItem onClick={openRemoteRepositorySettings} className="gap-2">');
@@ -196,7 +203,7 @@ describe('version collaboration source contracts', () => {
     expect(source).toContain('<Copy className="h-3.5 w-3.5" /> 管理技能');
     expect(source).toContain('INSTALL_GIT_REPO_SKILL_PROMPT');
     expect(source).not.toContain('aria-label="更多操作"');
-    expect(source).not.toContain('<TooltipContent side="bottom">更多操作</TooltipContent>');
+    expect(source).not.toContain('<TooltipContent side="bottom" className="z-[210]">更多操作</TooltipContent>');
   });
 
   it('keeps remote settings compact without rendering sync detail tabs', () => {

@@ -33,6 +33,7 @@ async function commitAll(projectRoot: string, message: string) {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   cleanupProjectApiTestRoots();
 });
 
@@ -1234,6 +1235,8 @@ describe('make-server project git APIs', () => {
 
   it('supports workspace init, remote configuration, commit, and safe sync guards', async () => {
     const projectRoot = createTempRoot('axhub-workspace-git-actions-');
+    // Before init, Git must not discover a repository above the test fixture.
+    vi.stubEnv('GIT_CEILING_DIRECTORIES', path.dirname(projectRoot));
     writeProjectMetadata(projectRoot, {
       project: { id: 'workspace-actions', name: 'Workspace Actions' },
     });
@@ -1502,3 +1505,87 @@ describe('make-server project git APIs', () => {
     }
   }, GIT_INTEGRATION_TIMEOUT_MS);
 });
+
+
+it('retries only recording metadata and reads locked snapshots by prototype', async () => {
+  const root = createTempRoot('axhub-git-recording-');
+  const sourceFiles = ['home', 'about'].map((id) => `src/prototypes/${id}/index.tsx`);
+  for (const file of sourceFiles) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), 'export default function Page() { return null; }\n');
+  }
+  const externalPrd = 'src/home-requirements.md';
+  fs.writeFileSync(path.join(root, externalPrd), '# Home requirements\n');
+  fs.writeFileSync(path.join(root, 'src/prototypes/home/.page-prds.json'), JSON.stringify({ home: externalPrd }));
+  writeProjectMetadata(root, {
+    project: { id: 'recording', name: 'Recording' },
+    resources: { prototypes: sourceFiles.map((filePath, i) => {
+      const id = i ? 'about' : 'home';
+      return { id, name: id, filePath, clientUrl: `http://localhost:3000/${id}` };
+    }), docs: [], themes: [], data: [], templates: [] },
+  });
+  await initGitRepo(root);
+  const initial = (await execGit(['rev-parse', 'HEAD'], root)).stdout.trim();
+  for (const file of sourceFiles) fs.appendFileSync(path.join(root, file), '// Updated\n');
+  const server = await startTestServer(root);
+  const request = async (endpoint: string, payload?: unknown) => {
+    const result = await fetch(scopeProjectApiUrl(root, `${server.origin}/api/git/workspace/${endpoint}`), payload === undefined ? undefined : {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
+    return { status: result.status, body: await result.json() };
+  };
+  try {
+    await registerProject(server.origin, root, 'recording', 'Recording');
+    const recordingFile = path.join(root, '.git', 'axhub-recording.json');
+    fs.mkdirSync(recordingFile);
+    const submitted = await request('commit', { message: 'Shared change', record: false });
+    expect(submitted).toMatchObject({ status: 200, body: { success: true, recordingSaved: false } });
+    const commitHash = submitted.body.commitHash;
+    expect(commitHash).toMatch(/^[a-f0-9]{40}$/u);
+    fs.rmdirSync(recordingFile);
+    const retried = await request('commit', { committedHash: commitHash, message: 'Shared change', record: false });
+    expect(retried).toMatchObject({ status: 200, body: { commitHash, recordingSaved: true } });
+    expect((await execGit(['rev-parse', 'HEAD^'], root)).stdout.trim()).toBe(initial);
+    expect((await execGit(['status', '--porcelain'], root)).stdout).toBe('');
+
+    const history = await request('recording-history?path=prototypes/home');
+    expect(history).toMatchObject({ status: 200, body: { commits: [
+      { hash: commitHash, record: false, recordingLocked: false, affectedPrototypeIds: ['home', 'about'] },
+      { hash: initial, record: true },
+    ] } });
+    expect(history.body.commits[0].updatedAt).toBeTruthy();
+    const detail = await request(`recording-detail?commitHash=${commitHash}&path=prototypes/home`);
+    expect(detail.status).toBe(200);
+    expect(detail.body.changeSummary.groups.find(({ key }) => key === 'prototypes')).toMatchObject({
+      items: sourceFiles.map((file) => ({ files: [file] })).reverse(),
+    });
+
+    const ledger = path.join(root, '.axhub', 'make', 'exports', 'prd-git', 'home', 'git.json');
+    fs.mkdirSync(path.dirname(ledger), { recursive: true });
+    fs.writeFileSync(ledger, JSON.stringify({
+      schemaVersion: 1, prototypeId: 'home', baseline: {},
+      releases: [{ id: 'release', commitHash }],
+      scopes: { release: [{ hash: commitHash, message: 'Shared change', record: false }] },
+    }));
+    expect(await request('recording', { commitHash, record: true, path: 'prototypes/home' })).toMatchObject({ status: 409 });
+    expect(await request('recording', { commitHash, record: true, path: 'prototypes/about' })).toMatchObject({ status: 200 });
+    expect(await request('recording-history?path=prototypes/home')).toMatchObject({ body: { commits: [
+      { hash: commitHash, record: false, recordingLocked: true },
+      { hash: initial, recordingUnknown: true, recordingLocked: true },
+    ] } });
+    expect(await request('recording-detail?commitHash=' + commitHash + '&path=prototypes/about')).toMatchObject({
+      body: { commit: { record: true, recordingLocked: false } },
+    });
+    fs.appendFileSync(path.join(root, externalPrd), '\nUpdated requirement\n');
+    await execGit(['add', '--', externalPrd], root);
+    await execGit(['commit', '-m', 'External PRD change'], root);
+    const externalHash = (await execGit(['rev-parse', 'HEAD'], root)).stdout.trim();
+    expect((await request('recording-history?path=prototypes/home')).body.commits[0]).toMatchObject({
+      hash: externalHash, record: true, recordingLocked: false, affectedPrototypeIds: ['home'],
+    });
+    expect((await request('recording-detail?commitHash=' + externalHash + '&path=prototypes/home')).status).toBe(200);
+    expect((await request('recording-detail?commitHash=' + externalHash + '&path=prototypes/about')).status).toBe(404);
+  } finally {
+    await server.close();
+  }
+}, GIT_INTEGRATION_TIMEOUT_MS);

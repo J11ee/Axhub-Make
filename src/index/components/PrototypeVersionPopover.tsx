@@ -2,16 +2,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { GitBranch } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
-import {
-    Popover,
-    PopoverContent,
-    PopoverTrigger,
-} from '@/components/ui/popover';
+import { Dialog, DialogTrigger } from '@/components/ui/dialog';
+import { PrototypeVersionDialogContent } from './PrototypeHistoryDialog';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import type { ItemData } from '../types';
 import { apiService, type GitWorkspaceStatusResponse } from '../services/api';
 import { requireProjectScope } from '../services/projectScope';
-import { getGitTargetPath, VersionManagerContent, type VersionManagerPreviewState } from './VersionManager';
+import { getGitTargetPath, type VersionManagerPreviewState } from './VersionManager';
 
 export interface PrototypeVersionPopoverProps {
     projectId: string;
@@ -22,7 +19,7 @@ export interface PrototypeVersionPopoverProps {
     preview?: VersionManagerPreviewState;
 }
 
-export function resolveUncommittedChangeCount(status: GitWorkspaceStatusResponse | null | undefined): number {
+export function resolveUncommittedChangeCount(status: (GitWorkspaceStatusResponse & { hasUncommitted?: boolean }) | null | undefined): number {
     if (!status) return 0;
     if (status.gitAvailable === false || status.isGitRepo === false) return 0;
     if (!status.hasChanges && !status.hasUncommitted) return 0;
@@ -94,11 +91,11 @@ export default function PrototypeVersionPopover({
     const badgeText = formatBadgeCount(uncommittedCount);
 
     return (
-        <Popover open={open} onOpenChange={onOpenChange}>
+        <Dialog open={open} onOpenChange={onOpenChange}>
             <TooltipProvider>
                 <Tooltip>
                     <TooltipTrigger asChild>
-                        <PopoverTrigger asChild>
+                        <DialogTrigger asChild>
                             <Button
                                 type="button"
                                 variant={open ? 'secondary' : 'ghost'}
@@ -120,29 +117,22 @@ export default function PrototypeVersionPopover({
                                 </span>
                                 <span className="ax-presentation-toolbar-label">版本</span>
                             </Button>
-                        </PopoverTrigger>
+                        </DialogTrigger>
                     </TooltipTrigger>
                     <TooltipContent side="bottom">
                         {uncommittedCount > 0 ? `版本（${badgeText} 项更改）` : '版本'}
                     </TooltipContent>
                 </Tooltip>
             </TooltipProvider>
-            <PopoverContent
-                align="end"
-                side="bottom"
-                sideOffset={8}
-                className="max-h-[min(680px,calc(100vh-6rem))] w-[min(420px,calc(100vw-24px))] overflow-hidden rounded-xl p-0 text-sm shadow-xl"
-            >
-                <VersionManagerContent
-                    projectId={projectId}
-                    visible={open}
-                    onCancel={() => onOpenChange(false)}
-                    item={item}
-                    onOpenRemoteRepositorySettings={onOpenRemoteRepositorySettings}
-                    preview={preview}
-                    onWorkspaceStatusChange={handleWorkspaceStatusChange}
-                />
-            </PopoverContent>
-        </Popover>
+            <PrototypeVersionDialogContent
+                projectId={projectId}
+                item={item}
+                open={open}
+                onClose={() => onOpenChange(false)}
+                onOpenRemoteRepositorySettings={onOpenRemoteRepositorySettings}
+                preview={preview}
+                onWorkspaceStatusChange={handleWorkspaceStatusChange}
+            />
+        </Dialog>
     );
 }

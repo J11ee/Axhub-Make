@@ -3,6 +3,8 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import PrdGitDialog from './PrdGitDialog';
 
+vi.mock('../PrototypeHistoryDialog', () => ({ PrototypeHistoryDialog: () => null }));
+
 vi.mock('@/components/ui/dialog', () => {
   const part = ({ children }: React.PropsWithChildren) => children;
   const dialog = ({ open, children }: React.PropsWithChildren<{ open: boolean }>) => open ? children : null;
@@ -60,7 +62,7 @@ it('defaults to direct publication and downloads using the returned package ID',
 });
 
 it('opens secondary dialog, requests summary draft only then, and requires record ID and summary before publish', async () => {
-  const draft = { ...directDraft, id: 'summary-draft', initialBaseline: 'copy', needsSummary: true, prompt: '生成记录' };
+  const draft = { ...directDraft, id: 'summary-draft', initialBaseline: 'empty', needsSummary: true, prompt: '生成记录' };
   const fetcher = vi.fn().mockResolvedValueOnce(Response.json(directDraft))
     .mockResolvedValueOnce(Response.json(draft))
     .mockResolvedValueOnce(Response.json({ id: 'zip', releases: [] }));
@@ -74,7 +76,7 @@ it('opens secondary dialog, requests summary draft only then, and requires recor
   await act(async () => { recordButton()!.props.onClick(); });
   expect(fetcher).toHaveBeenCalledTimes(2);
   expect(query(fetcher.mock.calls[1][0]).get('mode')).toBe('summary');
-  expect(renderer.root.findAllByType('dd').flatMap(({ children }) => children)).toContain('复制完成时的快照');
+  expect(renderer.root.findAllByType('dd').flatMap(({ children }) => children)).toContain('空状态');
 
   // 二级弹窗中，提交按钮初始为 disabled
   expect(submitSummaryButton()?.props.disabled).toBe(true);
@@ -183,5 +185,25 @@ it('keeps the draft path in collapsed details and reports clipboard success', as
   expect(writeText).toHaveBeenCalledWith('AI摘要提示词');
   expect(renderer.root.findByProps({ role: 'status' }).children).toEqual(['已复制提示词']);
 
+  await act(async () => renderer.unmount());
+});
+
+
+it('uses the selected first base and requires confirmation before advancing with no release', async () => {
+  const row = { hash: 'eeefa8c', message: '整理', record: false };
+  const draft = { ...directDraft, id: 'scope', bases: [row], commits: [row], noChanges: true, canAdvance: true };
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json(directDraft))
+    .mockResolvedValueOnce(Response.json(draft)).mockResolvedValueOnce(Response.json({ ...draft, commits: [] }))
+    .mockResolvedValueOnce(Response.json({ commitHash: 'abc' }));
+  const { renderer, recordButton, findButton, assign } = await openExport(fetcher);
+  await act(async () => { recordButton()!.props.onClick(); });
+  await act(async () => { renderer.root.findByType('select').props.onChange({ target: { value: row.hash } }); });
+  expect(query(fetcher.mock.calls[2][0]).get('base')).toBe(row.hash);
+  await act(async () => { findButton('仅更新比较起点')!.props.onClick(); });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  await act(async () => { findButton('确认更新比较起点')!.props.onClick(); });
+  expect(query(fetcher.mock.calls[3][0]).get('action')).toBe('advance');
+  expect(query(fetcher.mock.calls[3][0]).get('base')).toBe(row.hash);
+  expect(assign).not.toHaveBeenCalled();
   await act(async () => renderer.unmount());
 });

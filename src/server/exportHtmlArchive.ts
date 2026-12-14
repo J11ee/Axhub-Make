@@ -679,7 +679,10 @@ export async function buildExportHtmlStaticFiles(options: ExportHtmlOptions): Pr
       + '<a href="./index.html">返回原型</a>' + standaloneDocuments + '<h1 id="prd-git-history">版本记录</h1>' + history + '</main></html>';
     files.push(toStaticFile('changes.html', 'text/html; charset=utf-8', page));
     if (packageCommit || ledger.releases.at(-1)?.commitHash) {
-      files.push(toStaticFile('changes.md', 'text/markdown; charset=utf-8', renderPrdGitChangelog(ledger.releases, packageCommit)));
+      const changelog = renderPrdGitChangelog(ledger.releases, packageCommit);
+      for (const name of ['changes.md', 'CHANGELOG.md']) {
+        files.push(toStaticFile(name, 'text/markdown; charset=utf-8', changelog));
+      }
     }
     if (!options.includeSource) {
       files.push(toStaticFile('prd-git.json', 'application/json; charset=utf-8', JSON.stringify(ledger.releases, null, 2) + '\n'));

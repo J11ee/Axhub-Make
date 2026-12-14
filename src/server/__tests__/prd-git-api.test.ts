@@ -3,6 +3,7 @@ import path from 'node:path';
 import { unzipSync, strFromU8 } from 'fflate';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PRD_GIT_API, type PrdGitDraft, type PrdGitLedger } from '../../common/prdGit.ts';
+import { writeRecording } from '../gitRecording.ts';
 import { execGit } from '../managementApi.git.ts';
 import { getProjectExportsDir } from '../projectCore/paths.ts';
 import { diffPrdSnapshots } from '../prdGitDiff.ts';
@@ -58,7 +59,7 @@ function releaseClient(root: string, origin: string, prototypeId: string) {
     expect(files['index.html']).toBeDefined();
     return { commitHash: draft.commitHash, ...result };
   }
-  return { prepare, publish, direct };
+  return { prepare, publish, direct, url };
 }
 
 afterEach(() => {
@@ -83,6 +84,7 @@ describe('page PRD release Git', () => {
       const result = await created.json();
       expect(created.status, JSON.stringify(result)).toBe(201);
       const prototypeId: string = result.name;
+      expect(fs.existsSync(path.join(getProjectExportsDir(root), 'prd-git', prototypeId))).toBe(false);
       const prototype = path.join(root, 'src/prototypes', prototypeId);
       fs.writeFileSync(path.join(prototype, 'index.tsx'), 'export default function Form() { return "Form"; }');
       writeJson(path.join(prototype, '.page-prds.json'), { default: `src/prototypes/${prototypeId}/form.md` });
@@ -110,7 +112,7 @@ describe('page PRD release Git', () => {
     }
   }, 60_000);
 
-  it('compares a copy against its completed state and includes four fields across temporary exports before first release', async () => {
+  it('publishes all fields of a copy from an empty baseline despite temporary exports and an old snapshot', async () => {
     const root = createTempRoot('axhub-copy-release-');
     const prototype = (id: string) => ({
       id, name: id, title: id, clientUrl: '/prototypes/' + id, filePath: `src/prototypes/${id}/index.tsx`,
@@ -158,6 +160,8 @@ describe('page PRD release Git', () => {
       const response = await fetch(url('/api/prototypes/home/duplicate'), { method: 'POST' });
       expect(response.status).toBe(201);
       expect(await response.json()).toMatchObject({ id: 'home-copy3' });
+      const copyReleaseDir = path.join(releaseDir, 'home-copy3');
+      expect(fs.existsSync(copyReleaseDir)).toBe(false);
       const release = (action: string, id: string) => url(PRD_GIT_API + '?' + new URLSearchParams({
         action, path: 'prototypes/' + id,
       }));
@@ -176,15 +180,17 @@ describe('page PRD release Git', () => {
         await execGit(['commit', '-m', `save copy with ${count} fields`], root);
         if (count < 14) expect((await client.direct()).releases).toEqual([]);
       }
+      const oldSnapshot = path.join(copyReleaseDir, 'initial-v1.snapshot');
+      fs.writeFileSync(oldSnapshot, 'old snapshot that can no longer be decoded');
       const draft = await client.prepare();
-      expect(draft).toMatchObject({ first: true, initialBaseline: 'copy', releases: [],
-        prototypeChanges: [{ pageId: 'default', kind: 'edit' }] });
+      expect(draft).toMatchObject({ first: true, initialBaseline: 'empty', releases: [],
+        prototypeChanges: [{ pageId: 'default', kind: 'add' }] });
       expect(draft.comparisonCommitHash).toBeUndefined();
-      expect(draft.prompt).toContain('差异比较基线：复制完成时的快照');
+      expect(draft.prompt).toContain('差异比较基线：空状态');
       const { releases } = await client.publish(draft);
       expect(releases).toHaveLength(1);
-      expect(addedFieldNames(releases[0])).toEqual(['字段 11', '字段 12', '字段 13', '字段 14']);
-      expect(releases[0].changes).toHaveLength(4);
+      expect(addedFieldNames(releases[0])).toEqual(fieldRows(14).map((row) => row.split('|')[1].trim()));
+      expect(fs.readFileSync(oldSnapshot, 'utf8')).toBe('old snapshot that can no longer be decoded');
     } finally {
       await server.close();
     }
@@ -247,7 +253,9 @@ describe('page PRD release Git', () => {
     const dirtyRouter = "export const routeLabel = 'dirty-router-label';";
     const externalDoc = path.join(root, 'src/common/release-notes.md');
     fs.mkdirSync(path.dirname(sharedPath), { recursive: true });
-    fs.writeFileSync(sharedPath, "export const shared = 'original';");
+    const committedShared = "export const shared = 'committed-shared-label';";
+    const dirtyShared = "export const shared = 'dirty-shared-label';";
+    fs.writeFileSync(sharedPath, committedShared);
     fs.writeFileSync(sharedRouter, committedRouter);
     fs.writeFileSync(externalDoc, '# 外部需求\n');
     writeJson(path.join(prototype, '.page-prds.json'), { form: 'src/prototypes/home/form.md', settings: 'src/common/release-notes.md' });
@@ -319,6 +327,7 @@ describe('page PRD release Git', () => {
       const later = path.join(root, 'unrelated.txt');
       fs.writeFileSync(later, 'untracked outside the prototype');
       fs.writeFileSync(sharedRouter, dirtyRouter);
+      fs.writeFileSync(sharedPath, dirtyShared);
       const directUrl = (action: string, id = '', includeSource = true) => makeUrl(action, id, includeSource) + '&mode=direct';
       const prepareDirect = async (includeSource = true): Promise<PrdGitDraft> => {
         const response = await fetch(directUrl('prepare', '', includeSource), { method: 'POST' });
@@ -336,10 +345,19 @@ describe('page PRD release Git', () => {
       expect(strFromU8(emptyZip['changes.md'])).toContain(empty.commitHash);
       expect(strFromU8(emptyZip['index.js'])).toContain('committed-router-label');
       expect(strFromU8(emptyZip['index.js'])).not.toContain('dirty-router-label');
+      expect(strFromU8(emptyZip['index.js'])).toContain('committed-shared-label');
+      expect(strFromU8(emptyZip['index.js'])).not.toContain('dirty-shared-label');
+      expect(fs.readFileSync(sharedPath, 'utf8')).toBe(dirtyShared);
+      fs.writeFileSync(sharedPath, committedShared);
       expect(fs.readFileSync(sharedRouter, 'utf8')).toBe(dirtyRouter);
       expect(fs.existsSync(path.join(path.dirname(manifest), 'drafts'))).toBe(false);
       expect(readLedger()).toMatchObject({ lastPublishedCommitHash: initialCommit, releases: [] });
-      expect(await prepare()).toMatchObject({ first: true, comparisonCommitHash: initialCommit, changes: [] });
+      const firstDraft = await prepare();
+      expect(firstDraft).toMatchObject({ first: true, initialBaseline: 'empty', changes: expect.arrayContaining([
+        expect.objectContaining({ pageId: 'form', kind: 'add' }),
+        expect.objectContaining({ pageId: 'document:free-doc', kind: 'add' }),
+      ]) });
+      expect(firstDraft.comparisonCommitHash).toBeUndefined();
       await execGit(['add', 'unrelated.txt'], root);
       const pendingFile = path.join(prototype, 'pending.md');
       fs.writeFileSync(pendingFile, 'untracked inside the prototype');
@@ -458,12 +476,13 @@ describe('page PRD release Git', () => {
       expect(await prepare()).toMatchObject({ noChanges: true, needsSummary: false, changes: [], files: [] });
       fs.writeFileSync(externalDoc, '# 未保存的外部需求\n');
       expect((await fetch(makeUrl('prepare'), { method: 'POST' })).status).toBe(409);
+      expect((await fetch(directUrl('prepare'), { method: 'POST' })).status).toBe(409);
       fs.writeFileSync(externalDoc, '# 外部需求\n');
 
       fs.writeFileSync(sharedPath, "export const shared = 'changed';");
-      expect((await fetch(makeUrl('prepare'), { method: 'POST' })).status).toBe(409);
+      expect(await prepare()).toMatchObject({ noChanges: true, files: [] });
       await execGit(['add', 'src/common/releaseShared.ts'], root);
-      expect((await fetch(makeUrl('prepare'), { method: 'POST' })).status).toBe(409);
+      expect(await prepare()).toMatchObject({ noChanges: true, files: [] });
       await execGit(['commit', '-m', 'shared code only'], root);
       const code = await prepare(false);
       expect(code).toMatchObject({ needsSummary: true, changes: [], files: ['src/common/releaseShared.ts'],
@@ -606,3 +625,104 @@ describe('page PRD release Git', () => {
     }
   }, 150000);
 });
+
+const sampleRepo = process.env.AXHUB_TEST_DCOP;
+it.each(sampleRepo ? ['synthetic', 'maoming'] : ['synthetic'])('filters interleaved commits, freezes the scope and advances without publishing (%s)', async (fixture) => {
+  const root = createTempRoot('axhub-scope-');
+  const real = fixture === 'maoming';
+  const id = real ? 'maoming-document-flow' : 'sample';
+  const dir = 'src/prototypes/' + id;
+  if (real) {
+    await execGit(['clone', '--no-hardlinks', '--no-checkout', sampleRepo!, '.'], root);
+    await execGit(['checkout', '--detach', 'eeefa8c260084274547c71e9c5be1768735dd0ee'], root);
+    fs.symlinkSync(path.join(sampleRepo!, 'node_modules'), path.join(root, 'node_modules'), 'junction');
+    await execGit(['config', 'user.name', 'Test'], root);
+    await execGit(['config', 'user.email', 'test@example.com'], root);
+  } else {
+    fs.writeFileSync(path.join(root, '.gitignore'), '.axhub/make/\n');
+    writeJson(path.join(root, dir, '.page-prds.json'), { default: dir + '/form.md' });
+    fs.writeFileSync(path.join(root, dir, 'index.tsx'), 'export default function Form() { return "Form"; }');
+    fs.writeFileSync(path.join(root, dir, 'form.md'), '# Original\n');
+    await initGitRepo(root);
+  }
+  writeProjectMetadata(root, {
+    resources: { prototypes: [{ id, name: id, title: id, clientUrl: '/prototypes/' + id, filePath: dir + '/index.tsx' }] },
+    resourceWriteTargets: { prototypes: { type: 'project-relative-path', path: 'src/prototypes' } },
+  });
+  const file = dir + (real ? '/docs/page-prd/address-book.md' : '/form.md');
+  const head = async () => (await execGit(['rev-parse', 'HEAD'], root)).stdout.trim();
+  const add = async (tag: string) => {
+    fs.appendFileSync(path.join(root, file), '\n\n' + tag + '\n');
+    await execGit(['add', file], root);
+    await execGit(['commit', '-m', 'internal-' + tag], root);
+    return head();
+  };
+  const base = await head();
+  if (real) {
+    // The original fixture imported this helper before it was tracked in Git.
+    const helper = 'src/common/selectRow.ts';
+    fs.copyFileSync(path.join(sampleRepo!, helper), path.join(root, helper));
+    await execGit(['add', helper], root);
+  }
+  await add('FeatureOne');
+  const ignore = await add('MetadataOnly');
+  await add('FeatureTwo');
+  vi.stubEnv('AXHUB_MAKE_PRD_GIT', '1');
+  const server = await startTestServer(root);
+  try {
+    await registerProject(server.origin, root, path.basename(root));
+    const client = releaseClient(root, server.origin, id);
+    const prepare = async () => {
+      const response = await fetch(client.url('prepare', { base }), { method: 'POST' });
+      const data = await response.json();
+      expect(response.status, JSON.stringify(data).slice(0, 500)).toBe(200);
+      return data as PrdGitDraft;
+    };
+    const initial = await prepare();
+    expect(initial.changes).toHaveLength(3);
+    writeRecording(root, ignore, false);
+    const stale = await fetch(client.url('refresh', { id: initial.id, base }));
+    expect(stale.status).toBe(409);
+    const draft = await prepare();
+    expect(draft.commits?.map(row => row.record)).toEqual([true, false, true]);
+    expect(draft.changes.map(item => item.after?.text)).toEqual(['FeatureOne', 'FeatureTwo']);
+    const record = agentRecord(draft);
+    writeJson(draft.recordPath!, record);
+    const result = await fetch(client.url('publish', { id: draft.id, base }), {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: draft.id, summary: 'Release', recordId: record.release.id }),
+    });
+    const data = await result.json();
+    expect(result.status, JSON.stringify(data).slice(0, 500)).toBe(200);
+    const zip = await fetch(client.url('download', { id: data.id }));
+    const files = unzipSync(new Uint8Array(await zip.arrayBuffer()));
+    const html = strFromU8(files['changes.html']);
+    expect(html).toContain('MetadataOnly');
+    expect(html).not.toContain('internal-MetadataOnly');
+    expect(html).toContain('<pre>MetadataOnly</pre>');
+    expect(html).toMatch(/<pre data-prd-git-row="add"[^>]*>FeatureOne<\/pre>/u);
+    const [released] = JSON.parse(strFromU8(files['prd-git.json']));
+    expect(released.commits).toBeUndefined();
+    expect(released.changes.map((item: { after: { text: string } }) => item.after.text)).toEqual(['FeatureOne', 'FeatureTwo']);
+    expect(strFromU8(files['changes.md'])).toEqual(strFromU8(files['CHANGELOG.md']));
+    expect(strFromU8(files['CHANGELOG.md'])).not.toContain('MetadataOnly');
+    expect(strFromU8(files['prd-git.json'])).toContain('FeatureTwo');
+    const history = await (await fetch(client.url('history'))).json();
+    expect(history.releases[0].commits[1]).toMatchObject({ hash: ignore, record: false });
+    const silent = await add('AnotherInternalEdit');
+    writeRecording(root, silent, false);
+    const next = await client.prepare();
+    expect(next).toMatchObject({ canAdvance: true, needsSummary: false, changes: [] });
+    const advance = await fetch(client.url('advance', { id: next.id }), {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: next.id, confirm: true }),
+    });
+    expect(advance.status).toBe(200);
+    await add('NextFeature');
+    const final = await client.prepare();
+    expect(final.releases).toHaveLength(1);
+    expect(final.comparisonCommitHash).toBe(silent);
+    expect(final.changes.map(row => row.after?.text)).toEqual(['NextFeature']);
+  } finally {
+    await server.close();
+  }
+}, 180000);

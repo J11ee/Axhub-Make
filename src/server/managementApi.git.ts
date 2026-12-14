@@ -4,10 +4,13 @@ import path from 'node:path';
 import { execa } from 'execa';
 
 import { isPathInside, resolveProjectPath } from './projectCore/index.ts';
-import { getConfigPath } from './projectCore/paths.ts';
+import { getConfigPath, getProjectExportsDir } from './projectCore/paths.ts';
 
 import { readJsonBody, sendFile, sendJson } from './http.ts';
 import { buildLocalCommandEnv, runLocalCommand } from './localCommand.ts';
+import { PRD_GIT_DIR, type PrdGitLedger } from '../common/prdGit.ts';
+import { readReleaseDocuments } from './prdGitWorkspace.ts';
+import { readRecordings, writeRecording, type GitRecording } from './gitRecording.ts';
 import type { ManagementApiOptions } from './managementApi.ts';
 
 interface GitProjectContext {
@@ -65,6 +68,7 @@ interface WorkspaceChangeItem {
   id: string;
   name: string;
   fileCount: number;
+  files?: string[];
 }
 
 interface WorkspaceChangeGroup {
@@ -456,6 +460,7 @@ function classifyWorkspaceChangedFile(metadata: GitProjectContext['metadata'], c
 function createWorkspaceChangeSummary(
   metadata: GitProjectContext['metadata'],
   changedFiles: WorkspaceChangedFile[],
+  includeFiles = false,
 ): { totalFiles: number; groups: WorkspaceChangeGroup[] } {
   const groupMap = new Map<WorkspaceChangeGroupKey, Map<string, WorkspaceChangeItem>>();
   const fileCountMap = new Map<WorkspaceChangeGroupKey, number>();
@@ -467,11 +472,13 @@ function createWorkspaceChangeSummary(
     const existing = items.get(classified.id);
     if (existing) {
       existing.fileCount += 1;
+      existing.files?.push(changedFile.file);
     } else {
       items.set(classified.id, {
         id: classified.id,
         name: classified.name,
         fileCount: 1,
+        ...(includeFiles ? { files: [changedFile.file] } : {}),
       });
     }
     groupMap.set(classified.key, items);
@@ -890,6 +897,165 @@ async function getWorkspaceVersionCommitList(
     return parseWorkspaceVersionCommitList(log.stdout);
   } catch {
     return [];
+  }
+}
+
+interface RecordingPrototype {
+  id: string;
+  paths: string[];
+  frozen: Map<string, GitRecording | { recordingUnknown: true }>;
+  baseline?: string;
+}
+
+function getRecordingPrototypes(context: GitProjectContext, onlyPath?: string): RecordingPrototype[] {
+  const root = context.project.root;
+  return context.metadata.resources.prototypes.flatMap((resource) => {
+    const id = String(resource.id || resource.name || '').trim();
+    const source = resourceSourcePathForGit(resource);
+    if (!source || !id || path.basename(id) !== id || id === '.' || id === '..') return [];
+    const scope = normalizeProjectRelativePath(root, source).replace(/\/index\.(t|j)sx?$/iu, '');
+    if (onlyPath && onlyPath !== scope) return [];
+    const dir = path.join(root, scope);
+    const paths = new Set([scope]);
+    const ledgerPath = [path.join(getProjectExportsDir(root), 'prd-git', id, 'git.json'),
+      path.join(dir, PRD_GIT_DIR, id, 'git.json')].find((file) => fs.existsSync(file));
+    const ledger: PrdGitLedger | undefined = ledgerPath ? JSON.parse(fs.readFileSync(ledgerPath, 'utf8')) : undefined;
+    for (const { path: linkedPath } of Object.values(ledger?.baseline ?? {})) paths.add(linkedPath);
+    if (fs.existsSync(dir)) {
+      for (const { path: linkedPath } of Object.values(readReleaseDocuments(root, dir).records)) paths.add(linkedPath);
+    }
+    const frozen = new Map<string, GitRecording | { recordingUnknown: true }>();
+    for (const item of ledger?.silentHistory ?? []) frozen.set(item.hash, { record: false, updatedAt: item.at });
+    for (const release of ledger?.releases ?? []) {
+      for (const item of ledger?.scopes?.[release.id] ?? []) frozen.set(item.hash, { record: item.record });
+    }
+    return [{ id, paths: [scope, ...[...paths].filter((file) => !matchesRecordingScope(file, scope))], frozen, baseline: ledger?.silentBase ?? ledger?.releases.at(-1)?.commitHash }];
+  });
+}
+
+function matchesRecordingScope(file: string, scope: string): boolean {
+  return file === scope || file.startsWith(`${scope}/`);
+}
+
+async function getRecordingHistoryCommits(root: string, ref: string, paths: string[], executor?: GitWorkspaceCommandExecutor) {
+  const { stdout } = await execGit(['--literal-pathspecs', 'log', '--first-parent', `--pretty=format:${GIT_COMMIT_LIST_FORMAT}`,
+    ref, '--', ...paths], root, executor);
+  return parseWorkspaceVersionCommitList(stdout);
+}
+
+async function getRecordingChangedFiles(root: string, hash: string, executor?: GitWorkspaceCommandExecutor) {
+  const { stdout } = await execGit(['log', '-1', '--first-parent', '--diff-merges=first-parent', '--format=',
+    '--name-status', '-z', '--no-renames', hash, '--'], root, executor);
+  const fields = stdout.split('\0');
+  const files: WorkspaceChangedFile[] = [];
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    if (fields[i + 1]) files.push({ status: fields[i].trim(), file: fields[i + 1] });
+  }
+  return files;
+}
+
+async function fillRecordingBaselines(root: string, prototypes: RecordingPrototype[], executor?: GitWorkspaceCommandExecutor) {
+  const byBaseline = new Map<string, string[]>();
+  for (const prototype of prototypes) {
+    const baseline = prototype.baseline;
+    if (!baseline) continue;
+    if (!byBaseline.has(baseline)) {
+      const { stdout } = await execGit(['rev-list', '--first-parent', baseline, '--'], root, executor);
+      byBaseline.set(baseline, stdout.split(/\s+/u).filter(Boolean));
+    }
+    for (const hash of byBaseline.get(baseline) ?? []) {
+      if (!prototype.frozen.has(hash)) prototype.frozen.set(hash, { recordingUnknown: true });
+    }
+  }
+}
+
+function describeRecording(hash: string, live: Record<string, GitRecording>, affected: RecordingPrototype[], scoped?: RecordingPrototype) {
+  const frozen = scoped?.frozen.get(hash);
+  const allFrozen = affected.length > 0 && affected.every((prototype) => prototype.frozen.has(hash));
+  return {
+    ...(frozen ?? (allFrozen ? affected[0].frozen.get(hash) : undefined) ?? live[hash] ?? { record: true }),
+    recordingLocked: Boolean(scoped ? frozen : allFrozen),
+    affectedPrototypeIds: affected.map(({ id }) => id),
+  };
+}
+
+const ongoingWorkspaceCommits = new Set<string>();
+
+async function saveWorkspaceCommit(
+  res: ServerResponse,
+  context: GitProjectContext,
+  body: any,
+  scopePath: string,
+  executor?: GitWorkspaceCommandExecutor,
+) {
+  const root = context.project.root;
+  const projectId = context.project.id;
+  const message = String(body?.message || '').trim();
+  const retryHash = String(body?.committedHash || '').trim();
+  if ((body?.record !== undefined && typeof body.record !== 'boolean')
+    || (retryHash && (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(retryHash) || typeof body?.record !== 'boolean'))) {
+    sendJson(res, { error: '提交记录属性无效' }, { status: 400 });
+    return;
+  }
+  if (!message && !retryHash) {
+    sendJson(res, { error: 'Missing message parameter' }, { status: 400 });
+    return;
+  }
+  const prototypes = retryHash ? getRecordingPrototypes(context) : [];
+  const scoped = prototypes.find((prototype) => prototype.paths[0] === scopePath);
+  const scopedPaths = scoped?.paths ?? (scopePath ? [scopePath] : []);
+  if (ongoingWorkspaceCommits.has(root)) {
+    sendJson(res, { error: '当前项目正在保存提交，请稍后重试' }, { status: 409 });
+    return;
+  }
+  ongoingWorkspaceCommits.add(root);
+  try {
+    let commitHash = retryHash;
+    let output = '';
+    if (retryHash) {
+      await fillRecordingBaselines(root, prototypes, executor);
+      const commit = await getWorkspaceVersionCommit(root, retryHash, executor);
+      if (!commit || (message && commit.message !== message.split('\n')[0].trim())) {
+        sendJson(res, { error: '找不到要重试保存属性的原提交', code: 'VERSION_NOT_FOUND' }, { status: 404 });
+        return;
+      }
+      const files = await getRecordingChangedFiles(root, retryHash, executor);
+      const affected = prototypes.filter((prototype) => files.some(({ file }) => prototype.paths.some((scope) => matchesRecordingScope(file, scope))));
+      if ((scopePath && !files.some(({ file }) => scopedPaths.some((scope) => matchesRecordingScope(file, scope))))
+        || describeRecording(retryHash, {}, affected, scoped).recordingLocked) {
+        sendJson(res, { error: '该提交的记录属性已锁定或不属于当前原型', code: 'RECORDING_LOCKED' }, { status: 409 });
+        return;
+      }
+    } else {
+      const scopeChanged = scopePath
+        ? (await execGit(['--literal-pathspecs', 'status', '--porcelain', '-z', '-uall', '--', scopePath], root, executor)).stdout
+        : (await getWorkspaceChangedFiles(root, executor)).length;
+      if (!scopeChanged) {
+        sendJson(res, { error: 'No changes to commit' }, { status: 400 });
+        return;
+      }
+      if (scopePath) {
+        await execGit(['--literal-pathspecs', 'add', '-A', '--', scopePath], root, executor);
+        output = (await execGit(['--literal-pathspecs', 'commit', '-m', message, '--only', '--', scopePath], root, executor)).stdout;
+      } else {
+        await execGit(['add', '.'], root, executor);
+        output = (await execGit(['commit', '-m', message], root, executor)).stdout;
+      }
+      commitHash = (await execGit(['rev-parse', '--verify', 'HEAD'], root, executor)).stdout.trim();
+    }
+    let recordingSaved = true;
+    let recordingError: string | undefined;
+    if (typeof body?.record === 'boolean') {
+      try {
+        writeRecording(root, commitHash, body.record);
+      } catch (error) {
+        recordingSaved = false;
+        recordingError = getErrorMessage(error, '保存记录属性失败');
+      }
+    }
+    sendJson(res, { success: true, message: 'Changes committed successfully', output, projectId, commitHash, recordingSaved, recordingError });
+  } finally {
+    ongoingWorkspaceCommits.delete(root);
   }
 }
 
@@ -1361,8 +1527,85 @@ export function handleGitApi(
         return;
       }
 
+      const recordingHistoryRequest = pathname === '/api/git/workspace/recording-history' && method === 'GET';
+      const recordingDetailRequest = pathname === '/api/git/workspace/recording-detail' && method === 'GET';
+      const recordingUpdateRequest = pathname === '/api/git/workspace/recording' && method === 'POST';
+      if (recordingHistoryRequest || recordingDetailRequest || recordingUpdateRequest) {
+        const rawPath = recordingUpdateRequest ? (body as any)?.path : url.searchParams.get('path');
+        let scopePath: string;
+        try {
+          scopePath = getScopedGitTargetPath(rawPath);
+        } catch {
+          sendPathError(String(rawPath || ''));
+          return;
+        }
+        const projectId = context.project.id;
+        const prototypes = getRecordingPrototypes(context);
+        const scoped = prototypes.find((prototype) => prototype.paths[0] === scopePath);
+        const scopedPaths = scoped?.paths ?? (scopePath ? [scopePath] : []);
+        const live = readRecordings(projectRoot);
+        await fillRecordingBaselines(projectRoot, prototypes, executor);
+        if (recordingHistoryRequest) {
+          const requestedBranch = url.searchParams.get('branch')?.trim();
+          if (requestedBranch && !(await getWorkspaceBranchOverview(projectRoot, executor)).localBranches.includes(requestedBranch)) {
+            sendJson(res, { error: 'Branch does not exist', code: 'BRANCH_NOT_FOUND', projectId }, { status: 404 });
+            return;
+          }
+          const ref = requestedBranch ? `refs/heads/${requestedBranch}` : 'HEAD';
+          const commits = await getRecordingHistoryCommits(projectRoot, ref, scopedPaths, executor);
+          const affectedByHash = new Map<string, RecordingPrototype[]>();
+          for (const prototype of prototypes) {
+            const history = prototype === scoped ? commits : await getRecordingHistoryCommits(projectRoot, ref, prototype.paths, executor);
+            for (const { hash } of history) {
+              const affected = affectedByHash.get(hash) ?? [];
+              affected.push(prototype);
+              affectedByHash.set(hash, affected);
+            }
+          }
+          sendJson(res, { projectId, commits: commits.map((commit) => ({
+            ...commit, ...describeRecording(commit.hash, live, affectedByHash.get(commit.hash) ?? [], scoped),
+          })) });
+          return;
+        }
+        const hash = String(recordingUpdateRequest ? (body as any)?.commitHash || '' : url.searchParams.get('commitHash') || '');
+        const record = (body as any)?.record;
+        if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(hash) || (recordingUpdateRequest && typeof record !== 'boolean')) {
+          sendJson(res, { error: '提交哈希或记录属性无效' }, { status: 400 });
+          return;
+        }
+        const [entry] = await getRecordingHistoryCommits(projectRoot, `${hash}^!`, [], executor).catch(() => []);
+        if (!entry) {
+          sendJson(res, { error: 'Version not found', code: 'VERSION_NOT_FOUND', projectId }, { status: 404 });
+          return;
+        }
+        const files = await getRecordingChangedFiles(projectRoot, hash, executor);
+        if (scopePath && !files.some(({ file }) => scopedPaths.some((scope) => matchesRecordingScope(file, scope)))) {
+          sendJson(res, { error: '当前原型未受到该提交影响', code: 'VERSION_NOT_FOUND', projectId }, { status: 404 });
+          return;
+        }
+        const affected = prototypes.filter((prototype) => files.some(({ file }) => prototype.paths.some((scope) => matchesRecordingScope(file, scope))));
+        let recording = describeRecording(hash, live, affected, scoped);
+        if (recordingUpdateRequest) {
+          if (recording.recordingLocked) {
+            sendJson(res, { error: '已定稿的记录属性不能修改', code: 'RECORDING_LOCKED', projectId }, { status: 409 });
+            return;
+          }
+          const value = writeRecording(projectRoot, hash, record);
+          recording = { ...recording, ...value };
+        }
+        const changeSummary = createWorkspaceChangeSummary(context.metadata, files, true);
+        const fileChanges = recordingDetailRequest ? files.map(({ file, status }) => ({
+          file, status,
+          category: /(?:^|\/)docs\/.*\.md$|(?:^|\/)\.page-prds\.json$/iu.test(file)
+            || affected.some(item => item.paths.slice(1).includes(file)) ? 'PRD 文档'
+            : affected.some(item => matchesRecordingScope(file, item.paths[0])) && !file.includes('/.spec/')
+              ? '原型文件' : '其他文件',
+        })) : undefined;
+        sendJson(res, { projectId, commit: { ...entry, ...recording }, changeSummary, fileChanges });
+        return;
+      }
+
       if (pathname === '/api/git/workspace/commit' && method === 'POST') {
-        const message = String((body as any)?.message || '').trim();
         let scopedGitPath = '';
         try {
           scopedGitPath = getScopedGitTargetPath((body as any)?.path);
@@ -1370,19 +1613,7 @@ export function handleGitApi(
           sendPathError(String((body as any)?.path || ''));
           return;
         }
-        if (!message) {
-          sendJson(res, { error: 'Missing message parameter' }, { status: 400 });
-          return;
-        }
-        const changedFiles = filterWorkspaceChangedFilesByScope(await getWorkspaceChangedFiles(projectRoot, executor), scopedGitPath);
-        if (changedFiles.length === 0) {
-          sendJson(res, { error: 'No changes to commit' }, { status: 400 });
-          return;
-        }
-        const addArgs = scopedGitPath ? ['add', '-A', '--', scopedGitPath] : ['add', '.'];
-        await execGit(addArgs, projectRoot, executor);
-        const commit = await execGit(['commit', '-m', message], projectRoot, executor);
-        sendJson(res, { success: true, message: 'Changes committed successfully', output: commit.stdout, projectId: context.project.id });
+        await saveWorkspaceCommit(res, context, body, scopedGitPath, executor);
         return;
       }
 
@@ -1763,19 +1994,7 @@ export function handleGitApi(
     }
 
     if (pathname === '/api/git/commit' && req.method === 'POST') {
-      const message = String(body?.message || '').trim();
-      if (!message) {
-        sendJson(res, { error: 'Missing message parameter' }, { status: 400 });
-        return;
-      }
-      const status = await execGit(['status', '--porcelain', '--', gitScopePath], context.project.root);
-      if (!status.stdout) {
-        sendJson(res, { error: 'No changes to commit' }, { status: 400 });
-        return;
-      }
-      await execGit(['add', gitScopePath], context.project.root);
-      const commit = await execGit(['commit', '-m', message], context.project.root);
-      sendJson(res, { success: true, message: 'Changes committed successfully', output: commit.stdout, projectId: context.project.id });
+      await saveWorkspaceCommit(res, context, body, gitScopePath, executor);
       return;
     }
 

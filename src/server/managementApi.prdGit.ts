@@ -3,6 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { finished } from 'node:stream/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { execGit } from './managementApi.git.ts';
+import { recordingHistory, recordingStamp } from './gitRecording.ts';
+import { effectiveDiff } from './prdGitEffective.ts';
 import archiver from 'archiver';
 import { PRD_GIT_DIR, prdGitPageTitles, type PrdGitDraft, type PrdGitLedger, type PrdGitPage } from '../common/prdGit.ts';
 import type { PagePrdRecords } from '../common/pagePrdRecords.ts';
@@ -11,10 +14,9 @@ import { readJsonBody, sendFile, sendJson } from './http.ts';
 import { isResolvedProjectPathSafe } from './managementApi.projectRegistry.ts';
 import { PRD_GIT_DRAFT_MAX_AGE } from './prdGitDraftCleanup.ts';
 import { diffPrdSnapshots } from './prdGitDiff.ts';
-import { prdGitPrototypeDir, readPrdGitInitialState, type ReleaseComparisonState } from './prdGitInitialState.ts';
 import { diffReleaseSource, readReleaseSource } from './prdGitSource.ts';
 import { readReleaseRecord, releaseRecordTemplate } from './prdGitRecord.ts';
-import { findInitialPrototypeCommit, PrdGitError, readReleaseDocuments, requireCleanReleaseHead, withReleaseWorktree } from './prdGitWorkspace.ts';
+import { findInitialPrototypeCommit, PrdGitError, prdGitPrototypeDir, readReleaseDocuments, requireCleanReleaseHead, withReleaseWorktree } from './prdGitWorkspace.ts';
 
 interface Context {
   projectRoot: string;
@@ -75,7 +77,9 @@ export async function handlePrdGit(req: IncomingMessage, res: ServerResponse, ur
   const includeSource = url.searchParams.get('includeSource') === '1';
   const id = url.searchParams.get('id') ?? '';
   const lockKey = filePath.toLowerCase();
-  const publishing = action === 'publish' && req.method === 'POST';
+  let availableBases: PrdGitDraft['bases'];
+  const advancing = action === 'advance';
+  const publishing = (action === 'publish' || advancing) && req.method === 'POST';
   if (publishing && activePublishes.has(lockKey)) {
     sendJson(res, { error: '当前原型正在打包，请稍后重试' }, { status: 409 });
     return;
@@ -108,11 +112,12 @@ export async function handlePrdGit(req: IncomingMessage, res: ServerResponse, ur
     if (action === 'history' && req.method === 'GET') {
       const { records, documentTitles } = readReleaseDocuments(projectRoot, prototypeDir);
       sendJson(res, { filePath: fs.existsSync(filePath) || !stored ? filePath : legacyPath,
-        releases: ledger.releases, currentPrds: currentPrdReferences(records), documentTitles });
+        releases: ledger.releases.map(release => ({ ...release, commits: ledger.scopes?.[release.id] })),
+        currentPrds: currentPrdReferences(records), documentTitles });
       return;
     }
     if (!((action === 'prepare' && req.method === 'POST') || (action === 'refresh' && req.method === 'GET')
-      || (action === 'publish' && req.method === 'POST'))) {
+      || publishing)) {
       throw new PrdGitError('版本操作无效', 405);
     }
     const commitHash = await requireCleanReleaseHead(projectRoot, relativePrototype);
@@ -125,13 +130,48 @@ export async function handlePrdGit(req: IncomingMessage, res: ServerResponse, ur
     const direct = mode === 'direct';
     const previousCommitHash = latest?.commitHash;
     const first = !latest;
-    const initial = first && !direct ? readPrdGitInitialState(projectRoot, prototypeId) : undefined;
-    const comparisonCommitHash = direct ? undefined : previousCommitHash ?? (initial ? undefined
-      : await findInitialPrototypeCommit(projectRoot, commitHash, relativeEntry));
-    const savedPreviousPrds = initial?.kind === 'copy' || Boolean(latest && !previousCommitHash);
+    const selectedBase = url.searchParams.get('base') || undefined;
+    const savedPreviousPrds = Boolean(latest && !previousCommitHash && !ledger.silentBase);
+    const base = direct ? undefined : ledger.silentBase ?? previousCommitHash ?? selectedBase
+      ?? (first ? undefined : await findInitialPrototypeCommit(projectRoot, commitHash, relativeEntry));
+    const stamp = direct ? '' : recordingStamp(projectRoot);
+    const readSnapshot = (commit: string) => withReleaseWorktree(projectRoot, commit, async (checkout) => ({
+      ...readReleaseDocuments(checkout, path.join(checkout, relativePrototype)),
+      source: await readReleaseSource(checkout, relativeEntry, relativePrototype, commit),
+    }));
+    const snapshot = await readSnapshot(commitHash);
+    const extraPaths = Object.values(snapshot.records)
+      .map(({ path }) => path).filter(file => !file.startsWith(relativePrototype + '/'));
+    for (const file of snapshot.source.files.keys()) {
+      if (!file.startsWith(relativePrototype + '/')) extraPaths.push(file);
+    }
+    const history = direct ? [] : await recordingHistory(projectRoot, prototypeId, commitHash, [relativePrototype, ...extraPaths]);
+    const firstSource = first && !direct && extraPaths.length ? await findInitialPrototypeCommit(projectRoot, commitHash, relativeEntry) : undefined;
+    if (firstSource) {
+      const initialIndex = history.findIndex(row => row.hash === firstSource);
+      if (initialIndex >= 0) history.splice(initialIndex + 1);
+    }
+    const bases = first && !ledger.silentBase && !direct ? history : undefined;
+    availableBases = bases;
+    if (selectedBase && !bases?.some(row => row.hash === selectedBase)) {
+      throw new PrdGitError('首次比较起点已失效，请重新读取差异。', 409);
+    }
+    const lineage = base ? (await execGit(['rev-list', '--first-parent', commitHash], projectRoot)).stdout.trim().split(/\s+/u) : [];
+    // A restored or detached older revision can still be compared to the published snapshot.
+    const pendingHashes = base && new Set(lineage.includes(base) ? lineage.slice(0, lineage.indexOf(base))
+      : (await execGit(['rev-list', '--first-parent', commitHash, '^' + base], projectRoot)
+        .catch(() => { throw new PrdGitError('读取差异比较基线失败，请确认其提交仍在本项目 Git 中。', 409); })).stdout.trim().split(/\s+/u));
+    const commits = history.filter(row => !pendingHashes || pendingHashes.has(row.hash)).reverse();
+    const start = commits.findIndex(row => row.record);
+    const steps = commits.slice(start < 0 ? commits.length : start);
+    const comparisonCommitHash = (start < 0 ? commits.at(-1) : commits[start - 1])?.hash ?? base;
+    const initialBaseline = first && !direct && !comparisonCommitHash ? 'empty' : undefined;
+    const filtered = commits.some(row => !row.record);
+    const mixed = steps.some(row => !row.record);
+    if (filtered && savedPreviousPrds) throw new PrdGitError('旧版记录没有提交号，无法核对忽略范围。请恢复计入后再发布。', 409);
     const releaseId = existingRelease ? existingRelease.id
       : createHash('sha256').update(JSON.stringify([previousId, commitHash])).digest('hex');
-    const contextId = createHash('sha256').update(JSON.stringify([releaseId, includeSource, previousCommitHash, comparisonCommitHash, initial?.kind])).digest('hex');
+    const contextId = createHash('sha256').update(JSON.stringify([releaseId, includeSource, previousCommitHash, comparisonCommitHash, initialBaseline, base, commits, stamp])).digest('hex');
     const directId = createHash('sha256').update(JSON.stringify([prototypeId, commitHash, previousId, includeSource, mode])).digest('hex');
     const draftId = direct ? directId : action === 'prepare'
       ? createHash('sha256').update(randomUUID()).digest('hex') : id;
@@ -142,37 +182,44 @@ export async function handlePrdGit(req: IncomingMessage, res: ServerResponse, ur
       throw new PrdGitError('Git 提交或发布基线已变更，请重新读取差异并确认。', 409);
     }
 
-    const readSnapshot = (commit: string) => withReleaseWorktree(projectRoot, commit, async (checkout) => ({
-      ...readReleaseDocuments(checkout, path.join(checkout, relativePrototype)),
-      source: await readReleaseSource(checkout, relativeEntry, relativePrototype, commit),
-    }));
-    const snapshot = await readSnapshot(commitHash);
-    let before: ReleaseComparisonState = snapshot;
+    let before: Pick<typeof snapshot, 'records' | 'documentTitles'> & { source?: typeof snapshot.source } = snapshot;
     if (!direct && !alreadyReleased) {
-      if (initial?.kind === 'empty') {
+      if (!comparisonCommitHash) {
         before = { records: {}, documentTitles: {} };
-      } else if (initial?.kind === 'copy') {
-        before = initial.snapshot;
       } else if (comparisonCommitHash && comparisonCommitHash !== commitHash) {
         before = await readSnapshot(comparisonCommitHash).catch((error: unknown) => {
           throw new PrdGitError('读取差异比较基线失败，请确认其提交仍在本项目 Git 中。' + (error instanceof Error ? ' ' + error.message : ''), 409);
         });
       }
-      if (latest && !previousCommitHash) before = { ...before, records: ledger.baseline };
+      if (savedPreviousPrds) before = { ...before, records: ledger.baseline };
     }
-    const changes = direct ? [] : diffPrdSnapshots(before.records, snapshot.records);
-    const { files, prototypeChanges } = direct ? { files: [], prototypeChanges: [] } : diffReleaseSource(before.source, snapshot.source);
-    const relatedPaths = [...new Set([
-      // Make's shared router is bundled from the pinned commit even if its local copy is dirty.
-      ...[...snapshot.source.files.keys()].filter((file) => file !== 'src/common/useHashPage.ts'),
-      ...Object.values(snapshot.records).map(({ path }) => path),
-    ])].filter((file) => !file.startsWith(relativePrototype + '/'));
-    await requireCleanReleaseHead(projectRoot, relativePrototype, commitHash, relatedPaths);
+    const snapshots = [];
+    if (mixed) {
+      for (const [index, step] of steps.entries()) {
+        // Consecutive commits with the same flag contribute only their net difference.
+        if (steps[index + 1]?.record === step.record) continue;
+        const state = step.hash === steps.at(-1)?.hash ? snapshot : await readSnapshot(step.hash);
+        snapshots.push({ ...step, ...state });
+      }
+    }
+    const { changes, files, prototypeChanges } = direct ? { changes: [], files: [], prototypeChanges: [] }
+      : mixed ? effectiveDiff(before, snapshots)
+      : { changes: diffPrdSnapshots(before.records, snapshot.records), ...diffReleaseSource(before.source, snapshot.source) };
+    const externalPrdPaths = [...new Set(Object.values(snapshot.records).map(({ path }) => path))]
+      .filter((file) => !file.startsWith(relativePrototype + '/'));
+    await requireCleanReleaseHead(projectRoot, relativePrototype, commitHash, externalPrdPaths);
     const missing = Object.values(snapshot.records).find((entry) => entry.missing);
     if (missing) throw new PrdGitError('提交中的需求文件缺失：' + missing.path);
     const prototypeName = snapshot.source.name ?? prototypeId;
-    const noChanges = !direct && !first && !alreadyReleased && files.length === 0 && changes.length === 0
-      && prototypeChanges.length === 0 && before.source?.name === snapshot.source.name;
+    const noChanges = !direct && !alreadyReleased && (Boolean(comparisonCommitHash) || filtered)
+      && changes.length === 0 && prototypeChanges.length === 0
+      && (filtered || (files.length === 0 && before.source?.name === snapshot.source.name));
+    const canAdvance = noChanges && commitHash !== (ledger.silentBase ?? previousCommitHash)
+      && (filtered || !!selectedBase || commits.length > 0);
+    const verifyScope = () => {
+      if (!direct && stamp !== recordingStamp(projectRoot)) throw new PrdGitError('记录属性已变化，请重新读取差异。', 409);
+    };
+    verifyScope();
     const needsSummary = !direct && !alreadyReleased && !noChanges;
     const pages: PrdGitPage[] = [...snapshot.source.pages.values()].map(({ id, title, group }) => ({ id, title, group }));
     const currentTitles = prdGitPageTitles(pages);
@@ -182,7 +229,7 @@ export async function handlePrdGit(req: IncomingMessage, res: ServerResponse, ur
     ]);
     for (const [key, title] of Object.entries(before.documentTitles)) snapshot.documentTitles[key] ??= title;
     const affectedPages = new Set([
-      ...(first ? [...pages.map(({ id }) => id), ...Object.keys(snapshot.records)] : []),
+      ...(initialBaseline ? [...pages.map(({ id }) => id), ...Object.keys(snapshot.records)] : []),
       ...changes.map(({ pageId }) => pageId), ...prototypeChanges.map(({ pageId }) => pageId),
     ]);
     const pageTitles = Object.fromEntries([...affectedPages].map((pageId) =>
@@ -208,18 +255,32 @@ export async function handlePrdGit(req: IncomingMessage, res: ServerResponse, ur
     const generatedAt = preparedAt ?? new Date().toISOString();
     const template = releaseRecordTemplate(draftId, prototypeId, prototypeName, generatedAt, commitHash,
       comparisonCommitHash, changes, prototypeChanges, pageTitles);
+    if (advancing) {
+      const body = await readJsonBody(req);
+      if (!canAdvance || !preparedAt || body?.id !== draftId || body?.confirm !== true) {
+        throw new PrdGitError('无法更新比较起点，请重新读取差异。', 409);
+      }
+      verifyScope();
+      fs.mkdirSync(dir, { recursive: true });
+      writeAtomic(filePath, { ...ledger, silentBase: commitHash,
+        silentHistory: [...(ledger.silentHistory ?? []), { hash: commitHash, at: generatedAt }] });
+      sendJson(res, { commitHash });
+      return;
+    }
     if (!publishing) {
-      if (action === 'prepare' && needsSummary) {
+      if (action === 'prepare' && (needsSummary || canAdvance)) {
         fs.mkdirSync(draftDir, { recursive: true });
         writeAtomic(diffFile, { id: draftId, contextId, first, prototypeId, prototypeName, generatedAt, previousId, commitHash, previousCommitHash,
-          comparisonCommitHash, initialBaseline: initial?.kind,
-          changes, prototypeChanges, files: releaseFiles, pageTitles, documents: snapshot.records,
+          comparisonCommitHash, initialBaseline,
+          changes, prototypeChanges, files: releaseFiles, pageTitles,
+          ...(filtered ? { selectedSourceCommits: steps.filter(row => row.record).map(row => row.hash) }
+            : { documents: snapshot.records }),
           previousDocumentPaths: Object.fromEntries(Object.entries(before.records).map(([key, { path }]) => [key, path])),
           ...(savedPreviousPrds ? { previousDocuments: before.records } : {}) });
       }
       const draft: PrdGitDraft = {
         id: draftId, first, commitHash, previousCommitHash, comparisonCommitHash, changes, files: releaseFiles, needsSummary, prototypeChanges,
-        initialBaseline: initial?.kind,
+        initialBaseline, commits, bases, canAdvance, prototypeId,
         ...(noChanges ? { noChanges } : {}),
         ...(needsSummary ? { recordPath: summaryFile } : {}),
         filePath, releases: ledger.releases, currentPrds: currentPrdReferences(snapshot.records),
@@ -229,22 +290,21 @@ export async function handlePrdGit(req: IncomingMessage, res: ServerResponse, ur
           '项目根目录：' + projectRoot,
           '当前原型：' + prototypeName + '（' + prototypeId + '）',
           '本次 Git 提交：' + commitHash,
-          '差异比较基线：' + (initial?.kind === 'empty' ? '空状态'
-            : initial?.kind === 'copy' ? '复制完成时的快照'
+          '差异比较基线：' + (initialBaseline ? '空状态'
+            : comparisonCommitHash !== previousCommitHash && !savedPreviousPrds ? '指定比较起点 ' + comparisonCommitHash
             : previousCommitHash ? '上次正式发布的 Git 提交 ' + previousCommitHash
-            : latest ? '旧版正式记录的 PRD 快照，原型源码以首次入库 Git 提交 ' + comparisonCommitHash + ' 为起点'
-            : '原型首次入库 Git 提交 ' + comparisonCommitHash),
+            : '旧版正式记录的 PRD 快照，原型源码以首次入库 Git 提交 ' + comparisonCommitHash + ' 为起点'),
           '差异及本次 PRD 快照：' + diffFile,
-          comparisonCommitHash
+          filtered ? '仅按 changes 中的前后片段、prototypeChanges 及其文件说明有效变化。原型只可逐个查看 selectedSourceCommits 中的 git show --first-parent -U0 对应文件差异，不可比较整个版本范围或概括最终快照。'
+            : comparisonCommitHash
             ? '使用只读 git show 和 git diff 查看固定提交中列出的原型文件，说明用户可感知的功能或交互变化。'
             : '可以用只读 git show 查看本次固定提交的原型文件。按差异文件的 prototypeChanges 和 changes 说明变化。',
           '按页面归组。每页先写原型变化，再紧跟该页 PRD 变化。原型简述只写页面行为，PRD 简述只写需求文档的实际差异；独立 PRD 写入 freeDocuments。',
-          '先阅读变更前后的 PRD，把同一页或同一独立文档中属于同一业务事项的差异合并为一条。字段名与字段说明合写，新加的一节及其按钮占位项合写；独立变化的业务规则分别写，条数随实际变化决定。',
+          (filtered ? '仅读取有效差异片段，' : '先阅读变更前后的 PRD，') + '把同一页或同一独立文档中属于同一业务事项的差异合并为一条。字段名与字段说明合写，新加的一节及其按钮占位项合写；独立变化的业务规则分别写，条数随实际变化决定。',
           '每条用一句简洁的话说明文档改了什么。只有名称或占位时，如实说明规则待补充。比如关联类型列及其显示说明合成「补充列表中关联类型列的说明」，交互说明标题和三个按钮占位合成「在交互说明中补充启用、禁用、流程设计三个按钮条目，具体操作规则待补充」。',
-          '对移除的 PRD 条目，' + (savedPreviousPrds ? '读取差异文件 previousDocuments 中的基线 Markdown'
+          filtered ? '移除项仅根据已选差异简述，禁止摘抄原文。' : '对移除的 PRD 条目，' + (savedPreviousPrds ? '读取差异文件 previousDocuments 中的基线 Markdown'
             : '按差异比较基线读取对应 Markdown') + '，并用前后锚点定位。连续删除项按旧文档顺序对应。只写业务简述，禁止摘抄或复原删除原文。',
-          (initial?.kind === 'copy' ? '首发只概括复制完成后的变化。' : '首发概括交付范围。')
-            + '概括共用组件的变化和影响。忽略纯排版、注释及其他原型的改动。',
+          (initialBaseline && !filtered ? '首发概括交付范围。' : '') + '概括共用组件的变化和影响。忽略纯排版、注释及其他原型的改动。',
           '只写入以下路径，保留提交、源码、PRD 和正式发布记录。版本名称和摘要不能为空。',
           '摘要输出路径：' + summaryFile,
           '按此三段结构写入严格 JSON。保留版本身份、页面和分类，填写版本名称、摘要和原型简述。每个页面或独立文档的 prd 数组可以归并为较少的条目，每条填写 description 和 changeIds，将其对应的原始差异 ID 写入 changeIds。每个 ID 必须在所属页面或文档内恰好使用一次。',
@@ -286,12 +346,14 @@ export async function handlePrdGit(req: IncomingMessage, res: ServerResponse, ur
         if (error instanceof PrdGitError) throw error;
         throw new PrdGitError('发布记录文件不可读取或 JSON 格式无效，请重新生成。');
       }
+      delete updated.silentBase;
+      updated.scopes = { ...ledger.scopes, [releaseId]: commits.map(({ hash, message, record }) => ({ hash, message, record })) };
       updated.releases = [...ledger.releases, {
         id: releaseId, previousId, publishedAt: new Date().toISOString(), first, changes, comparisonCommitHash,
         ...record, historySummary: record.summary, summary: body.summary.trim(), prototypeName, commitHash, files: releaseFiles, pageTitles,
       }];
     }
-    await requireCleanReleaseHead(projectRoot, relativePrototype, commitHash, relatedPaths);
+    await requireCleanReleaseHead(projectRoot, relativePrototype, commitHash, externalPrdPaths);
     fs.mkdirSync(dir, { recursive: true });
     const artifactId = direct ? createHash('sha256').update(randomUUID()).digest('hex') : draftId;
     const artifact = path.join(dir, artifactId + '.zip');
@@ -304,7 +366,8 @@ export async function handlePrdGit(req: IncomingMessage, res: ServerResponse, ur
           prdGit: { packageCommit: commitHash, ledger: updated, records: snapshot.pages, documents: snapshot.records, targetPath, pages },
         });
       }, true);
-      await requireCleanReleaseHead(projectRoot, relativePrototype, commitHash, relatedPaths);
+      await requireCleanReleaseHead(projectRoot, relativePrototype, commitHash, externalPrdPaths);
+      verifyScope();
       fs.renameSync(pending, artifact);
       try {
         if (!direct || ledger.lastPublishedCommitHash !== commitHash) writeAtomic(filePath, updated);
@@ -317,7 +380,7 @@ export async function handlePrdGit(req: IncomingMessage, res: ServerResponse, ur
     }
     sendJson(res, { id: artifactId, releases: updated.releases });
   } catch (error) {
-    sendJson(res, { error: error instanceof Error ? error.message : '版本操作失败' }, {
+    sendJson(res, { error: error instanceof Error ? error.message : '版本操作失败', bases: availableBases }, {
       status: error instanceof PrdGitError ? error.status : 500,
     });
   } finally {

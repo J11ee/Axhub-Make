@@ -14,7 +14,7 @@ import {
 import { sendJson } from './http.ts';
 import { runLocalCommand } from './localCommand.ts';
 import type { ManagementApiOptions } from './managementApi.ts';
-import { prdGitPrototypeDir, savePrdGitInitialState } from './prdGitInitialState.ts';
+import { prdGitPrototypeDir } from './prdGitWorkspace.ts';
 import { PROTOTYPE_PLACEHOLDER_GUIDE } from './prototypePlaceholderGuide.ts';
 import { extractZipFileToDirectory } from './zipArchive.ts';
 
@@ -1205,7 +1205,6 @@ export async function handleCreatePlaceholderPrototype(
     return;
   }
 
-  let undoInitialState: (() => void) | undefined;
   try {
     const projectRoot = context.project.root;
     const releaseProjectRoot = createProjectRelativePath(projectRoot, targetBaseDir) === 'src/prototypes' ? projectRoot : undefined;
@@ -1216,7 +1215,6 @@ export async function handleCreatePlaceholderPrototype(
       throw new Error('目标目录不安全');
     }
 
-    if (releaseProjectRoot) undoInitialState = savePrdGitInitialState(releaseProjectRoot, folderName, { kind: 'empty' });
     fs.mkdirSync(targetDir, { recursive: true });
 
     // Create blank index.tsx and style.css so AI tools have entry points to work with
@@ -1247,7 +1245,6 @@ export async function handleCreatePlaceholderPrototype(
       placeholderGuide: PROTOTYPE_PLACEHOLDER_GUIDE,
     }, { status: 201 });
   } catch (error: any) {
-    undoInitialState?.();
     sendJson(res, { error: error?.message || '创建占位原型失败' }, { status: 400 });
   }
 }

@@ -4,6 +4,8 @@ import { toast } from 'sonner';
 import { copyToClipboard } from '../utils/clipboard';
 
 import { Button } from '@/components/ui/button';
+import { CommitRecordingCheckbox } from './CommitRecordingCheckbox';
+import { GitRecordingHistory } from './GitRecordingHistory';
 import { Field, FieldDescription, FieldLabelWithHint } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -18,13 +20,11 @@ import {
 } from '../services/api';
 import { buildGitCommitClipboardPrompt } from '../domains/ai-generation/gitCommitMessageGeneration';
 import {
-    VersionCommitRow,
     VersionInfoRow,
     VersionInfoValue,
     VersionSection,
 } from './VersionCards';
 import {
-    GIT_REPO_BEGINNER_GUIDE_SKILL_URL,
     INSTALL_GIT_REPO_SKILL_PROMPT,
 } from './gitRepoSkillPrompt';
 
@@ -289,6 +289,10 @@ export function VersionCollaborationPanel({
     const [errorMessage, setErrorMessage] = useState('');
     const [busyAction, setBusyAction] = useState<WorkspaceAction | null>(null);
     const [commitMessage, setCommitMessage] = useState('');
+    const [recordCommit, setRecordCommit] = useState(true);
+    const [committedHash, setCommittedHash] = useState<string>();
+    const [commitFailed, setCommitFailed] = useState(false);
+    const [historyRevision, setHistoryRevision] = useState(0);
     const [copyingCommitPrompt, setCopyingCommitPrompt] = useState(false);
     const [remoteUrl, setRemoteUrl] = useState('');
     const [onlineMode, setOnlineMode] = useState<'connect' | 'create'>('connect');
@@ -316,7 +320,6 @@ export function VersionCollaborationPanel({
     const showLocalPanel = activeTab === 'local' || activeTab === 'all';
     const showOnlinePanel = activeTab === 'online' || activeTab === 'all';
     const showSkillPanel = activeTab === 'skills' || activeTab === 'all';
-    const recentCommits = branchView?.recentCommits || status?.recentCommits || [];
     const behindCount = Number(viewedRemoteComparison?.behindCount || 0);
     const aheadCount = Number(viewedRemoteComparison?.aheadCount || 0);
     const hasIncoming = behindCount > 0 || Number(viewedRemoteComparison?.incoming?.totalFiles || 0) > 0;
@@ -392,6 +395,7 @@ export function VersionCollaborationPanel({
                 });
             }
             toast.success(successMessage);
+            setHistoryRevision((value) => value + 1);
             await loadStatus({ silent: true });
         } catch (error) {
             const message = getActionErrorMessage(error, fallbackErrorMessage);
@@ -416,6 +420,7 @@ export function VersionCollaborationPanel({
     );
 
     const handleCommit = () => {
+        if (isBusy || !isRepositoryReady || (!status?.hasChanges && !committedHash)) return;
         const message = commitMessage.trim();
         if (!message) {
             toast.error('请填写版本说明');
@@ -423,7 +428,23 @@ export function VersionCollaborationPanel({
         }
         void runAction(
             'commit',
-            () => apiService.commitGitWorkspace(message, { projectId }),
+            async () => {
+                setCommitFailed(false);
+                try {
+                    const result = await apiService.commitGitWorkspace(message, { projectId }, { record: recordCommit, committedHash });
+                    if (result.recordingSaved === false && result.commitHash) {
+                        setCommittedHash(result.commitHash);
+                        throw new Error('Git 提交已保存，计入设置保存失败。请重试保存设置。');
+                    }
+                    setCommittedHash(undefined);
+                    setCommitMessage('');
+                    setRecordCommit(true);
+                    return result;
+                } catch (error) {
+                    setCommitFailed(true);
+                    throw error;
+                }
+            },
             '已提交当前项目版本',
             '提交版本失败',
         );
@@ -765,7 +786,7 @@ export function VersionCollaborationPanel({
                                     variant="outline"
                                     size="sm"
                                     className="h-7 gap-1.5 px-2"
-                                    onClick={() => loadStatus()}
+                                    onClick={() => { setHistoryRevision((value) => value + 1); void loadStatus(); }}
                                     disabled={isBusy}
                                 >
                                     {busyAction === 'load' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
@@ -808,17 +829,23 @@ export function VersionCollaborationPanel({
                             </SectionCard>
                         ) : null}
 
-                        {!status?.isHistoricalVersion && status?.hasChanges ? (
+                        {!status?.isHistoricalVersion ? (
                             <>
-                                <SectionCard title="更改文件">
+                                {status?.hasChanges && <SectionCard title="更改文件">
                                     <ChangeItemList items={changeItems} />
-                                </SectionCard>
+                                </SectionCard>}
 
-                                <SectionCard title="提交版本">
-                                    <div className="space-y-3">
+                                <details open={Boolean(status?.hasChanges || committedHash || commitFailed)}
+                                    className="rounded-md border border-border bg-background p-3">
+                                    <summary className="cursor-pointer text-sm font-semibold">
+                                        提交版本
+                                        {!status?.hasChanges && !committedHash && <span className="ml-2 text-xs font-normal text-muted-foreground">暂无待提交变更</span>}
+                                    </summary>
+                                    <div className="mt-3 space-y-3">
                                         <div className="relative">
                                             <Textarea
                                                 value={commitMessage}
+                                                readOnly={Boolean(committedHash) || busyAction === 'commit' || !status?.hasChanges}
                                                 onChange={(event) => setCommitMessage(event.target.value)}
                                                 placeholder="手动输入版本说明..."
                                                 rows={4}
@@ -850,40 +877,36 @@ export function VersionCollaborationPanel({
                                             </TooltipProvider>
                                         </div>
                                         <div className="flex flex-wrap items-center justify-end gap-2">
+                                            <CommitRecordingCheckbox checked={recordCommit} onChange={setRecordCommit}
+                                                disabled={busyAction === 'commit' || Boolean(committedHash) || !status?.hasChanges} />
                                             <Button
                                                 type="button"
                                                 variant="brand"
                                                 size="sm"
                                                 className="gap-1.5"
                                                 onClick={handleCommit}
-                                                disabled={isBusy || !isRepositoryReady || !status?.hasChanges || !commitMessage.trim()}
+                                                disabled={isBusy || !isRepositoryReady || (!status?.hasChanges && !committedHash) || !commitMessage.trim()}
                                             >
                                                 {busyAction === 'commit' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-                                                提交版本
+                                                {commitFailed ? '重试保存' : '提交版本'}
                                             </Button>
                                         </div>
                                     </div>
-                                </SectionCard>
+                                </details>
                             </>
                         ) : null}
 
-                        {!status?.isHistoricalVersion && recentCommits.length > 0 ? (
-                            <SectionCard title="历史版本" contentClassName="px-3.5 py-0">
-                                <div className="divide-y divide-border/50">
-                                    {recentCommits.map((commit, index) => (
-                                        <VersionCommitRow
-                                            key={commit.hash}
-                                            commit={commit}
-                                            badge={index === 0 ? (
-                                                <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-100">
-                                                    分支最新
-                                                </span>
-                                            ) : null}
-                                        />
-                                    ))}
-                                </div>
-                            </SectionCard>
-                        ) : null}
+                        {!status?.isHistoricalVersion && (
+                            <div className="rounded-md border bg-background p-3.5">
+                                <GitRecordingHistory
+                                    key={`${projectId}:${branchView?.branch || ''}`}
+                                    projectId={projectId}
+                                    branch={branchView?.branch || status?.currentBranch}
+                                    revision={historyRevision}
+                                    currentHash={branchView?.commit?.hash || status?.currentCommit?.hash}
+                                />
+                            </div>
+                        )}
                     </>
                 )
             ) : null}

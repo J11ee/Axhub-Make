@@ -4,6 +4,8 @@ import { toast } from 'sonner';
 import { copyToClipboard } from '../utils/clipboard';
 
 import { Button } from '@/components/ui/button';
+import { CommitRecordingCheckbox } from './CommitRecordingCheckbox';
+import { GitRecordingHistory } from './GitRecordingHistory';
 import {
     Sheet,
     SheetContent,
@@ -40,6 +42,7 @@ export interface VersionManagerProps {
     onOpenRemoteRepositorySettings?: () => void;
     preview?: VersionManagerPreviewState;
     previewActions?: VersionManagerPreviewActions;
+    expandedHistory?: boolean;
     onWorkspaceStatusChange?: (status: GitWorkspaceStatusResponse | null) => void;
 }
 
@@ -157,11 +160,17 @@ export function VersionManagerContent({
     preview,
     previewActions,
     onWorkspaceStatusChange,
+    expandedHistory = false,
 }: VersionManagerProps) {
     const appDialog = useAppDialog();
     const [commits, setCommits] = useState<CommitItem[]>(() => preview?.commits || []);
     const [hasUncommitted, setHasUncommitted] = useState(() => Boolean(preview?.hasUncommitted));
     const [commitMessage, setCommitMessage] = useState(() => preview?.commitMessage || '');
+    const [recordCommit, setRecordCommit] = useState(true);
+    const [pendingRecording, setPendingRecording] = useState<{ hash: string; path: string }>();
+    const [commitError, setCommitError] = useState('');
+    const [historyRevision, setHistoryRevision] = useState(0);
+    const [builtPreviews, setBuiltPreviews] = useState<Record<string, string>>({});
     const [copyingCommitPrompt, setCopyingCommitPrompt] = useState(false);
     const [loadingHistory, setLoadingHistory] = useState(() => Boolean(preview?.loadingHistory));
     const [loadedHistoryPath, setLoadedHistoryPath] = useState(() => preview ? getGitTargetPath(item) : '');
@@ -176,6 +185,7 @@ export function VersionManagerContent({
     const targetPath = isProjectScope ? '' : getGitTargetPath(item);
     const scopeTargetKey = isProjectScope ? '__project__' : targetPath;
     const isBusy = busyAction !== null;
+    const hasChangesToCommit = hasUncommitted || Boolean(workspaceStatus?.hasChanges);
     const isRepositoryReady = Boolean(workspaceStatus?.isGitRepo && workspaceStatus?.hasCommits);
     const hasConfiguredRemote = Boolean(workspaceStatus?.remote?.url);
     const hasLoadedLocalHistory = loadedHistoryPath === scopeTargetKey;
@@ -277,6 +287,7 @@ export function VersionManagerContent({
             setLoadedHistoryPath(scopeTargetKey);
             return;
         }
+        setHistoryRevision((value) => value + 1);
         await Promise.all([
             loadVersionHistory(branchOverride, keepPanelVisible),
             loadWorkspaceStatus(branchOverride, keepPanelVisible),
@@ -389,6 +400,12 @@ export function VersionManagerContent({
         }
 
         const commitHash = commit.hash;
+        const previewKey = `${projectId}:${targetPath}:${commitHash}`;
+        const builtPreview = builtPreviews[previewKey];
+        if (builtPreview) {
+            window.open(resolvePrototypeVersionPreviewUrl(item, builtPreview), '_blank', 'noopener,noreferrer');
+            return;
+        }
         setViewingPrototypeId(commitHash);
         try {
             if (!targetPath) {
@@ -405,6 +422,7 @@ export function VersionManagerContent({
             const data = await response.json();
 
             if (response.ok && data.hasPrototype && data.prototypeUrl) {
+                setBuiltPreviews((current) => ({ ...current, [previewKey]: data.prototypeUrl }));
                 setCommits((currentCommits) => currentCommits.map((currentCommit) => (
                     currentCommit.hash === commitHash
                         ? {
@@ -428,12 +446,12 @@ export function VersionManagerContent({
     };
 
     const handleSubmitCommit = async () => {
-        if (isBusy || loadingHistory) return;
+        if (isBusy || loadingHistory || (!hasChangesToCommit && !pendingRecording)) return;
         if (!commitMessage.trim()) {
             toast.warning('请输入提交信息');
             return;
         }
-        if (!canWriteViewedBranch) {
+        if (!canWriteViewedBranch && !pendingRecording) {
             toast.warning('当前正在查看其他分支，切回当前分支后才能保存版本');
             return;
         }
@@ -444,13 +462,29 @@ export function VersionManagerContent({
         if (preview) return;
 
         setBusyAction('commit');
+        setCommitError('');
         try {
-            await apiService.commitGitWorkspace(commitMessage.trim(), projectScope, { path: targetPath });
+            const path = pendingRecording?.path ?? targetPath;
+            const result = await apiService.commitGitWorkspace(commitMessage.trim(), projectScope, {
+                path,
+                record: recordCommit,
+                committedHash: pendingRecording?.hash,
+            });
+            if (result.recordingSaved === false && result.commitHash) {
+                setPendingRecording({ hash: result.commitHash, path });
+                setCommitError('Git 提交已保存，计入设置保存失败。请重试保存设置。');
+                setHistoryRevision((value) => value + 1);
+                return;
+            }
             toast.success('提交成功');
+            setPendingRecording(undefined);
             setCommitMessage('');
+            setRecordCommit(true);
             await reloadAll('', { keepPanelVisible: true });
         } catch (error) {
-            toast.error(error instanceof Error ? error.message : '提交失败');
+            const message = error instanceof Error ? error.message : '提交失败';
+            setCommitError(message);
+            toast.error(message);
         } finally {
             setBusyAction(null);
         }
@@ -462,7 +496,7 @@ export function VersionManagerContent({
             const prompt = buildGitCommitClipboardPrompt({
                 scope: isProjectScope ? 'workspace' : 'prototype',
                 status: workspaceStatus,
-                targetName: String(item?.displayName || item?.title || item?.name || '').trim(),
+                targetName: String(item?.displayName || (item && 'title' in item ? item.title : '') || item?.name || '').trim(),
                 currentMessage: commitMessage,
             });
             await copyToClipboard(prompt);
@@ -549,17 +583,51 @@ export function VersionManagerContent({
     const showReadyState = !panelLoading && isRepositoryReady && !gitUnavailableState;
     const gitUnavailable = gitUnavailableState?.title === '当前环境未安装 Git';
 
+    function renderHistoryActions(commit: CommitItem, isCurrent: boolean) {
+        if (isProjectScope || isCurrent) return null;
+        return (
+            <TooltipProvider>
+                <div className="flex items-center gap-0.5">
+                    {commit.hasPrototype !== false && (
+                        <Tooltip>
+                            <TooltipTrigger asChild>
+                                <Button
+                                    variant="ghost"
+                                    size="icon-xs"
+                                    onClick={() => void handleViewPrototype(commit)}
+                                    disabled={viewingPrototypeId === commit.hash}
+                                    aria-label="预览历史版本"
+                                >
+                                    {viewingPrototypeId === commit.hash ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Eye className="h-3.5 w-3.5" />}
+                                </Button>
+                            </TooltipTrigger>
+                            <TooltipContent side="top" className="z-[210]">预览历史版本</TooltipContent>
+                        </Tooltip>
+                    )}
+                    <Tooltip>
+                        <TooltipTrigger asChild>
+                            <Button variant="ghost" size="icon-xs" onClick={() => void handleRestore(commit.hash)} disabled={isBusy || loadingHistory} aria-label="恢复">
+                                <RotateCcw className="h-3.5 w-3.5" />
+                            </Button>
+                        </TooltipTrigger>
+                        <TooltipContent side="top" className="z-[210]" data-openpencil-copy="git.history.restoreButton">恢复</TooltipContent>
+                    </Tooltip>
+                </div>
+            </TooltipProvider>
+        );
+    }
+
     return (
         <div className="flex h-full min-h-0 max-h-full flex-col overflow-hidden bg-popover">
             <header className="flex min-h-11 shrink-0 items-center gap-2 border-b border-border/60 bg-card/40 px-2.5 py-1.5">
-                <Select value={scope} onValueChange={(value) => handleScopeChange(value as VersionScope)}>
+                <Select value={scope} onValueChange={(value) => handleScopeChange(value as VersionScope)} disabled={Boolean(pendingRecording)}>
                     <SelectTrigger
                         className="h-7 w-auto min-w-0 shrink-0 justify-start gap-1 border-0 bg-transparent px-0 text-[12px] font-medium shadow-none focus:ring-0"
                         aria-label="切换仓库范围"
                     >
                         <SelectValue />
                     </SelectTrigger>
-                    <SelectContent align="start" className="w-36">
+                    <SelectContent align="start" className="z-[220] w-36">
                         <SelectItem value="prototype">当前原型</SelectItem>
                         <SelectItem value="project">当前项目</SelectItem>
                     </SelectContent>
@@ -576,7 +644,7 @@ export function VersionManagerContent({
                                             </Button>
                                         </DropdownMenuTrigger>
                                     </TooltipTrigger>
-                                    <TooltipContent side="bottom">远端仓库</TooltipContent>
+                                    <TooltipContent side="bottom" className="z-[210]">远端仓库</TooltipContent>
                                 </Tooltip>
                             </TooltipProvider>
                             <DropdownMenuContent align="end" className="w-52">
@@ -627,20 +695,22 @@ export function VersionManagerContent({
                                         <GitFork className="h-4 w-4" />
                                     </Button>
                                 </TooltipTrigger>
-                                <TooltipContent side="bottom">远端仓库</TooltipContent>
+                                <TooltipContent side="bottom" className="z-[210]">远端仓库</TooltipContent>
                             </Tooltip>
                         </TooltipProvider>
                     )}
-                    <TooltipProvider>
-                        <Tooltip>
-                            <TooltipTrigger asChild>
-                                <Button type="button" variant="ghost" size="icon-sm" className="h-7 w-7 shrink-0" onClick={onCancel} aria-label="关闭">
-                                    <X className="h-4 w-4" />
-                                </Button>
-                            </TooltipTrigger>
-                            <TooltipContent side="bottom">关闭</TooltipContent>
-                        </Tooltip>
-                    </TooltipProvider>
+                    {!expandedHistory && (
+                        <TooltipProvider>
+                            <Tooltip>
+                                <TooltipTrigger asChild>
+                                    <Button type="button" variant="ghost" size="icon-sm" className="h-7 w-7 shrink-0" onClick={onCancel} aria-label="关闭">
+                                        <X className="h-4 w-4" />
+                                    </Button>
+                                </TooltipTrigger>
+                                <TooltipContent side="bottom" className="z-[210]">关闭</TooltipContent>
+                            </Tooltip>
+                        </TooltipProvider>
+                    )}
                 </div>
             </header>
 
@@ -648,11 +718,11 @@ export function VersionManagerContent({
                 <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-2.5 py-1.5 text-[11px]">
                     <div className="flex min-w-0 items-center gap-1.5">
                         <GitBranch className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                        <Select value={selectedBranch || currentBranch} onValueChange={handleBranchChange} disabled={isBusy || branchOptions.length === 0}>
+                        <Select value={selectedBranch || currentBranch} onValueChange={handleBranchChange} disabled={isBusy || Boolean(pendingRecording) || branchOptions.length === 0}>
                             <SelectTrigger className="h-6 min-w-0 max-w-[240px] border-0 bg-transparent px-0 text-[11px] text-muted-foreground shadow-none focus:ring-0">
                                 <SelectValue placeholder={currentBranch} />
                             </SelectTrigger>
-                            <SelectContent align="start" className="w-64">
+                            <SelectContent align="start" className="z-[220] w-64">
                                 {branchOptions.map((branch) => <SelectItem key={branch} value={branch}>{branch}</SelectItem>)}
                             </SelectContent>
                         </Select>
@@ -666,7 +736,7 @@ export function VersionManagerContent({
                                         {busyAction === 'load' || loadingHistory ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
                                     </Button>
                                 </TooltipTrigger>
-                                <TooltipContent side="top">刷新版本状态</TooltipContent>
+                                <TooltipContent side="top" className="z-[210]">刷新版本状态</TooltipContent>
                             </Tooltip>
                         </TooltipProvider>
                     </div>
@@ -710,60 +780,84 @@ export function VersionManagerContent({
                 ) : null}
 
                 {showReadyState ? (
-                    <div className="px-2.5 pb-4">
-                        <div className="mt-3 rounded-lg border border-border/70 bg-card p-3">
-                            <Textarea
-                                placeholder="描述这次改动…"
-                                value={commitMessage}
-                                onChange={(event) => setCommitMessage(event.target.value)}
-                                rows={2}
-                                className="min-h-[54px] resize-none border-0 bg-transparent p-0 text-xs leading-relaxed shadow-none focus-visible:ring-0"
-                                data-openpencil-copy="git.commit.placeholder"
-                                onKeyDown={(event) => {
-                                    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-                                        event.preventDefault();
-                                        void handleSubmitCommit();
-                                    }
-                                }}
-                            />
-                            <div className="flex items-center justify-end gap-1.5 pt-2">
-                                <TooltipProvider>
-                                    <Tooltip>
-                                        <TooltipTrigger asChild>
-                                            <Button
-                                                type="button"
-                                                variant="ghost"
-                                                size="icon-sm"
-                                                className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                                                onClick={() => void handleCopyCommitPrompt()}
-                                                disabled={isBusy || copyingCommitPrompt}
-                                                aria-label="复制版本记录提示词"
-                                            >
-                                                {copyingCommitPrompt ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-                                            </Button>
-                                        </TooltipTrigger>
-                                        <TooltipContent side="top">复制版本记录提示词</TooltipContent>
-                                    </Tooltip>
-                                </TooltipProvider>
-                                <Button
-                                    variant="brand"
-                                    size="sm"
-                                    className="h-7 gap-1.5 text-xs"
-                                    onClick={() => void handleSubmitCommit()}
-                                    disabled={isBusy || loadingHistory || !commitMessage.trim() || !canWriteViewedBranch}
-                                >
-                                    {busyAction === 'commit' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <GitCommit className="h-3.5 w-3.5" />}
-                                    {busyAction === 'commit' ? '保存中…' : '保存为版本'}
-                                </Button>
+                    <div className={expandedHistory ? "px-5 pb-5" : "px-2.5 pb-4"}>
+                        <details open={hasChangesToCommit || Boolean(pendingRecording || commitError || preview?.commitMessage)}
+                            className="mt-3 rounded-lg border border-border/70 bg-card p-3">
+                            <summary className="cursor-pointer text-xs font-medium">
+                                提交版本
+                                {!hasChangesToCommit && !pendingRecording && <span className="ml-2 font-normal text-muted-foreground">暂无待提交变更</span>}
+                            </summary>
+                            <div className="mt-2">
+                                <Textarea
+                                    placeholder="描述这次改动…"
+                                    value={commitMessage}
+                                    readOnly={Boolean(pendingRecording) || busyAction === 'commit' || !hasChangesToCommit}
+                                    onChange={(event) => setCommitMessage(event.target.value)}
+                                    rows={2}
+                                    className="min-h-[54px] resize-none border-0 bg-transparent p-0 text-xs leading-relaxed shadow-none focus-visible:ring-0"
+                                    data-openpencil-copy="git.commit.placeholder"
+                                    onKeyDown={(event) => {
+                                        if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                                            event.preventDefault();
+                                            void handleSubmitCommit();
+                                        }
+                                    }}
+                                />
+                                {commitError && <p role="alert" className="mb-0 mt-2 text-xs text-destructive">{commitError}</p>}
+                                <div className="flex flex-wrap items-center gap-2 pt-2">
+                                    <CommitRecordingCheckbox checked={recordCommit} onChange={setRecordCommit}
+                                        disabled={busyAction === 'commit' || Boolean(pendingRecording) || !hasChangesToCommit} />
+                                    <TooltipProvider>
+                                        <Tooltip>
+                                            <TooltipTrigger asChild>
+                                                <Button
+                                                    type="button"
+                                                    variant="ghost"
+                                                    size="icon-sm"
+                                                    className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                                                    onClick={() => void handleCopyCommitPrompt()}
+                                                    disabled={isBusy || copyingCommitPrompt}
+                                                    aria-label="复制版本记录提示词"
+                                                >
+                                                    {copyingCommitPrompt ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                                                </Button>
+                                            </TooltipTrigger>
+                                            <TooltipContent side="top" className="z-[210]">复制版本记录提示词</TooltipContent>
+                                        </Tooltip>
+                                    </TooltipProvider>
+                                    <Button
+                                        variant="brand"
+                                        size="sm"
+                                        className="h-7 gap-1.5 text-xs"
+                                        onClick={() => void handleSubmitCommit()}
+                                        disabled={isBusy || loadingHistory || !commitMessage.trim() || (!hasChangesToCommit && !pendingRecording) || (!canWriteViewedBranch && !pendingRecording)}
+                                    >
+                                        {busyAction === 'commit' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <GitCommit className="h-3.5 w-3.5" />}
+                                        {busyAction === 'commit' ? '保存中…' : commitError ? '重试保存' : '保存为版本'}
+                                    </Button>
+                                </div>
                             </div>
-                        </div>
+                        </details>
 
-                        <div className="mt-4 border-t border-border/60">
+                        {(expandedHistory || isProjectScope) && !preview ? (
+                            <div className="mt-4">
+                                <GitRecordingHistory
+                                    key={`${projectId}:${targetPath}:${selectedBranch || currentBranch}`}
+                                    projectId={projectId}
+                                    path={targetPath || undefined}
+                                    branch={selectedBranch || currentBranch}
+                                    revision={historyRevision}
+                                    currentHash={!hasUncommitted ? commits[0]?.hash : undefined}
+                                    renderActions={(commit, isCurrent) => renderHistoryActions(
+                                        commits.find((knownCommit) => knownCommit.hash === commit.hash) || commit, isCurrent,
+                                    )}
+                                />
+                            </div>
+                        ) : <div className="mt-4 border-t border-border/60">
                             {commits.length ? (
                                 <div className="divide-y divide-border/60">
                                     {commits.map((commit, index) => {
                                         const isCurrent = index === 0 && !hasUncommitted;
-                                        const canPreview = !isProjectScope && commit.hasPrototype !== false;
                                         return (
                                             <VersionCommitRow
                                                 key={commit.hash}
@@ -774,40 +868,7 @@ export function VersionManagerContent({
                                                         <Check className="h-3 w-3" /> 当前版本
                                                     </span>
                                                 ) : null}
-                                                actions={isProjectScope ? null : (
-                                                    <TooltipProvider>
-                                                        <div className="flex items-center gap-0.5">
-                                                            {!isCurrent ? (
-                                                                <>
-                                                                    {canPreview ? (
-                                                                        <Tooltip>
-                                                                            <TooltipTrigger asChild>
-                                                                                <Button
-                                                                                    variant="ghost"
-                                                                                    size="icon-xs"
-                                                                                    onClick={() => void handleViewPrototype(commit)}
-                                                                                    disabled={viewingPrototypeId === commit.hash}
-                                                                                    aria-label="预览历史版本"
-                                                                                >
-                                                                                    {viewingPrototypeId === commit.hash ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Eye className="h-3.5 w-3.5" />}
-                                                                                </Button>
-                                                                            </TooltipTrigger>
-                                                                            <TooltipContent side="top">预览历史版本</TooltipContent>
-                                                                        </Tooltip>
-                                                                    ) : null}
-                                                                    <Tooltip>
-                                                                        <TooltipTrigger asChild>
-                                                                            <Button variant="ghost" size="icon-xs" onClick={() => void handleRestore(commit.hash)} disabled={isBusy || loadingHistory} aria-label="恢复">
-                                                                                <RotateCcw className="h-3.5 w-3.5" />
-                                                                            </Button>
-                                                                        </TooltipTrigger>
-                                                                        <TooltipContent side="top" data-openpencil-copy="git.history.restoreButton">恢复</TooltipContent>
-                                                                    </Tooltip>
-                                                                </>
-                                                            ) : null}
-                                                        </div>
-                                                    </TooltipProvider>
-                                                )}
+                                                actions={renderHistoryActions(commit, isCurrent)}
                                             />
                                         );
                                     })}
@@ -815,7 +876,7 @@ export function VersionManagerContent({
                             ) : (
                                 <div className="px-2 py-6 text-center text-xs text-muted-foreground" data-openpencil-copy="git.history.empty">暂无历史</div>
                             )}
-                        </div>
+                        </div>}
                     </div>
                 ) : null}
             </div>

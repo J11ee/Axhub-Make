@@ -246,12 +246,14 @@ export function VersionCommitCard({
 
 export function VersionCommitRow({
     commit,
+    onTitleClick,
     badge,
     actions,
     logCommits,
     className,
 }: {
     commit: VersionCardCommit;
+    onTitleClick?: () => void;
     badge?: ReactNode;
     actions?: ReactNode;
     logCommits?: VersionCardCommit[];
@@ -265,7 +267,9 @@ export function VersionCommitRow({
                     className="truncate whitespace-nowrap text-[13px] font-semibold leading-5 text-foreground"
                     title={commit.message || getCommitShortHash(commit)}
                 >
-                    {commit.message || getCommitShortHash(commit)}
+                    {onTitleClick ? <button type="button" className="block max-w-full truncate text-left hover:underline" onClick={onTitleClick}>
+                        {commit.message || getCommitShortHash(commit)}
+                    </button> : commit.message || getCommitShortHash(commit)}
                 </div>
                 <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                     <span>{commit.author || 'Unknown'}</span>

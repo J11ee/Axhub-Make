@@ -599,6 +599,7 @@ export function useIndexPagePreviewActions(params: any) {
     const defaultPrdPageId = selectedItem?.defaultPageId || 'home';
     const configurePagePrd = useCallback((iframe: HTMLIFrameElement, options?: { reload?: boolean; selection?: PagePrdConfiguration['selection'] }) => {
         if (!pagePrdTarget || !selectedPrototypeProjectKey) return;
+        if (!options?.selection && !iframe.contentWindow) return;
         postToPreview({
             type: PAGE_PRD_CONFIGURE,
             projectId: selectedPrototypeProjectKey,

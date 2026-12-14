@@ -1,3 +1,4 @@
+import { PrototypeHistoryDialog } from '../PrototypeHistoryDialog';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -21,13 +22,13 @@ function urlFor(projectId: string, path: string, action: string, extra?: Record<
 }
 
 class PrdGitRequestError extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
+  constructor(message: string, readonly status: number, readonly bases?: PrdGitDraft['bases']) { super(message); }
 }
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, options);
   const data = await response.json();
-  if (!response.ok) throw new PrdGitRequestError(data.error || '版本请求失败', response.status);
+  if (!response.ok) throw new PrdGitRequestError(data.error || '版本请求失败', response.status, data.bases);
   return data as T;
 }
 
@@ -116,6 +117,10 @@ export default function PrdGitDialog({ projectId, targetPath, mode, onClose, pag
   pageHref: (pageId: string) => string;
 }) {
   const [history, setHistory] = useState<PrdGitHistory>();
+  const [base, setBase] = useState('');
+  const [manage, setManage] = useState(false);
+  const [confirmAdvance, setConfirmAdvance] = useState(false);
+  const [bases, setBases] = useState<PrdGitDraft['bases']>();
   const [draft, setDraft] = useState<PrdGitDraft>();
   const [directDraft, setDirectDraft] = useState<PrdGitDraft>();
   const [summaryDialogOpen, setSummaryDialogOpen] = useState(false);
@@ -164,8 +169,9 @@ export default function PrdGitDialog({ projectId, targetPath, mode, onClose, pag
     </>;
   }
 
-  function endpoint(action: string, id = '', selectedMode?: PublishMode) {
+  function endpoint(action: string, id = '', selectedMode?: PublishMode, start = base) {
     return urlFor(projectId, targetPath, action, {
+      ...(start && selectedMode !== 'direct' && action !== 'download' ? { base: start } : {}),
       id, includeSource: includeSource ? '1' : '0',
       ...(selectedMode ? { mode: selectedMode } : {}),
     });
@@ -181,11 +187,15 @@ export default function PrdGitDialog({ projectId, targetPath, mode, onClose, pag
     setStale(false);
   }
 
-  async function prepareSummary() {
+  async function prepareSummary(start = base) {
+    setConfirmAdvance(false);
+    setBase(start);
     setDraft(undefined);
     setSummary('');
     setRecordId('');
-    setDraft(await request<PrdGitDraft>(endpoint('prepare', '', 'summary'), { method: 'POST' }));
+    const next = await request<PrdGitDraft>(endpoint('prepare', '', 'summary', start), { method: 'POST' });
+    setBases(next.bases);
+    setDraft(next);
     setSecondaryStale(false);
   }
 
@@ -211,6 +221,7 @@ export default function PrdGitDialog({ projectId, targetPath, mode, onClose, pag
       await operation();
     } catch (failure) {
       if (failure instanceof PrdGitRequestError && failure.status === 409 && failure.message.includes('重新读取')) setSecondaryStale(true);
+      if (failure instanceof PrdGitRequestError && failure.bases) setBases(failure.bases);
       setSecondaryError(failure instanceof Error ? failure.message : '版本操作失败');
     } finally {
       setSecondaryBusy(false);
@@ -218,6 +229,18 @@ export default function PrdGitDialog({ projectId, targetPath, mode, onClose, pag
   }
 
   useEffect(() => { void runPrimary(preparePrimary); }, []);
+
+  async function advance() {
+    if (!draft?.canAdvance) return;
+    await request(endpoint('advance', draft.id, 'summary'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: draft.id, confirm: true }),
+    });
+    setBase('');
+    setBases(undefined);
+    setSummaryDialogOpen(false);
+    setStatus('已更新比较起点，未新增正式版本。');
+  }
 
   function openSummaryDialog() {
     setSummaryDialogOpen(true);
@@ -359,6 +382,32 @@ export default function PrdGitDialog({ projectId, targetPath, mode, onClose, pag
 
         <div className="min-h-0 space-y-4 overflow-y-auto px-1">
           {secondaryBusy && <p role="status" className="text-sm">{draft ? '正在处理…' : '正在读取本次变更…'}</p>}
+          {!download && (draft?.commits || secondaryError || bases) && <section className="space-y-3 rounded-lg border bg-muted/30 p-4 text-sm">
+            <div className="flex items-center justify-between">
+              <strong>本次更新范围</strong>
+              <Button type="button" variant="link" size="sm" disabled={secondaryBusy} onClick={() => setManage(true)}>版本管理</Button>
+            </div>
+            {bases && <label className="flex items-center gap-3">首次发布比较起点
+              <select className="min-w-0 flex-1 rounded border bg-background p-2" value={base} disabled={secondaryBusy}
+                onChange={event => { const start = event.target.value; void runSecondary(() => prepareSummary(start)); }}>
+                <option value="">从空白版本开始</option>
+                {bases.map(row => <option key={row.hash} value={row.hash}>{row.hash.slice(0, 8)} · {row.message}</option>)}
+              </select>
+            </label>}
+            {draft?.commits && <details>
+              <summary className="cursor-pointer">共 {draft.commits.length} 次提交 · 计入 {draft.commits.filter(row => row.record).length} 次 · 忽略 {draft.commits.filter(row => !row.record).length} 次</summary>
+              <div className="mt-2 max-h-48 overflow-auto">{[...draft.commits].reverse().map(row =>
+                <div key={row.hash} className="flex gap-3 py-1"><span className="shrink-0">{row.record ? '计入' : '忽略'}</span><code>{row.hash.slice(0, 8)}</code>{row.message}</div>)}</div>
+            </details>}
+            {draft?.canAdvance && <div>
+              <p>本次没有需要登记的更新内容。可直接导出，或仅更新比较起点，避免这些修改再次参与后续比较。</p>
+              {confirmAdvance && <p className="my-2 text-amber-700">确认将 {draft.commitHash.slice(0, 8)} 设为比较起点？此前修改将不再参与比较，不会新增正式版本。</p>}
+              <Button type="button" className="mt-2" variant="outline" disabled={secondaryBusy || secondaryStale}
+                onClick={() => confirmAdvance ? void runSecondary(advance) : setConfirmAdvance(true)}>
+                {confirmAdvance ? '确认更新比较起点' : '仅更新比较起点'}
+              </Button>
+            </div>}
+          </section>}
           {draft && !download && (
             <section className="space-y-4">
               <p className="text-sm font-medium">
@@ -420,9 +469,11 @@ export default function PrdGitDialog({ projectId, targetPath, mode, onClose, pag
                 <div className="mt-3 space-y-3 pt-2 border-t">
                   <dl className="space-y-1 break-all text-xs text-muted-foreground">
                     <div><dt className="inline font-medium">本次 Git 提交：</dt><dd className="inline font-mono">{draft.commitHash}</dd></div>
-                    <div><dt className="inline font-medium">差异比较基线：</dt><dd className="inline">{draft.initialBaseline === 'empty' ? '空状态' : draft.initialBaseline === 'copy' ? '复制完成时的快照'
+                    <div><dt className="inline font-medium">差异比较基线：</dt><dd className="inline">{draft.initialBaseline === 'empty' ? '空状态'
+                      : draft.comparisonCommitHash && draft.comparisonCommitHash !== draft.previousCommitHash && (draft.first || draft.previousCommitHash)
+                        ? '实际比较起点 · ' + draft.comparisonCommitHash
                       : draft.previousCommitHash ? '上次正式发布 · ' + draft.previousCommitHash
-                      : draft.comparisonCommitHash ? (draft.first ? '原型首次入库 · ' : '旧版 PRD 快照，原型首次入库 · ') + draft.comparisonCommitHash
+                      : draft.comparisonCommitHash ? '旧版 PRD 快照，原型首次入库 · ' + draft.comparisonCommitHash
                         : '暂不可用'}</dd></div>
                   </dl>
 
@@ -487,5 +538,7 @@ export default function PrdGitDialog({ projectId, targetPath, mode, onClose, pag
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    {manage && <PrototypeHistoryDialog projectId={projectId} prototypeId={draft?.prototypeId ?? directDraft?.prototypeId ?? targetPath.split('/').pop()!}
+      open onClose={() => { setManage(false); void runSecondary(prepareSummary); }} />}
   </>;
 }

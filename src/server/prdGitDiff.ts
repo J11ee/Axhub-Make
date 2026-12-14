@@ -284,7 +284,9 @@ function compareTables(before: Block[][], after: Block[][], emit: Emit, match: M
   remaining.forEach((table) => table.forEach((block) => emit(undefined, block)));
 }
 
-export function diffPrdSnapshots(before: PagePrdRecords, after: PagePrdRecords): PrdGitChange[] {
+export function diffPrdSnapshots(before: PagePrdRecords, after: PagePrdRecords,
+  trace?: (pageId: string, oldBlocks: Block[], newBlocks: Block[], matched: ReadonlyMap<Block, number>,
+    pairs: ReadonlyArray<[Block | undefined, Block | undefined]>) => void): PrdGitChange[] {
   const changes: PrdGitChange[] = [];
   for (const pageId of new Set([...Object.keys(before), ...Object.keys(after)])) {
     const oldText = before[pageId]?.content;
@@ -305,6 +307,7 @@ export function diffPrdSnapshots(before: PagePrdRecords, after: PagePrdRecords):
     compareGroup(old.prose, next.prose, emit, match);
     compareTables(old.tables, next.tables, emit, match);
 
+    trace?.(pageId, oldBlocks, newBlocks, matched, pairs);
     const nextIndices = new Map<Block, number>();
     let following: number | undefined;
     for (let i = oldBlocks.length - 1; i >= 0; i--) {

@@ -71,10 +71,14 @@ const NODE_LINKED_ATTRIBUTE = 'data-axhub-page-prd-node-linked';
 const ARTICLE_STATUS_ATTRIBUTE = 'data-axhub-page-prd-article-status';
 const TYPOGRAPHY_ATTRIBUTE = 'data-axhub-page-prd-typography';
 const styledArticle = `${MARKDOWN_ID_SELECTOR}[${TYPOGRAPHY_ATTRIBUTE}]`;
+const styledMarkdown = `${READER_SELECTOR} ${styledArticle} > .x-markdown`;
 const styledBody = `${READER_BODY_SELECTOR}:has(${READER_SURFACE_SELECTOR}:not([hidden]) ${styledArticle}:not([hidden]))`;
 const readerTop = documentInsets.top + documentInsets.outer;
 const readerTypography = `
-  ${documentTypography(`${READER_SELECTOR} ${styledArticle} > .x-markdown`)}
+  ${documentTypography(styledMarkdown)}
+  ${styledMarkdown} table {
+    display: table;
+  }
   ${styledBody} {
     container-type: inline-size;
     padding: 0 !important;

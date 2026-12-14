@@ -12,8 +12,9 @@ import { apiService, type GitWorkspaceStatusResponse } from '../services/api';
 
 describe('PrototypeVersionPopover uncommitted count logic', () => {
   it('updates the badge without refetching until the window regains focus', async () => {
-    const windowEvents = new EventTarget();
+    const windowEvents = Object.assign(new EventTarget(), { setTimeout, clearTimeout });
     vi.stubGlobal('window', windowEvents);
+    vi.stubGlobal('document', new EventTarget());
     const loadStatus = vi.spyOn(apiService, 'getGitWorkspaceStatus')
       .mockResolvedValueOnce({ hasChanges: true, changedFilesCount: 2 } as GitWorkspaceStatusResponse)
       .mockResolvedValueOnce({ hasChanges: true, changedFilesCount: 3 } as GitWorkspaceStatusResponse);

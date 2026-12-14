@@ -489,6 +489,44 @@ describe('prototype annotation API', () => {
     }
   });
 
+  it('wires the viewer into every JSX return of the default component', async () => {
+    const projectRoot = createTempRoot('axhub-make-prototype-annotation-');
+    writePrototypeProject(projectRoot, [
+      'export default function Home({ page }: { page: string }) {',
+      '  function Nested() { return <span />; }',
+      '  if (page === "hidden") return null;',
+      '  if (page === "export") return <article />;',
+      '  return <main><Nested /></main>;',
+      '}',
+    ].join('\n'));
+    const server = await startActivatedProjectServer(projectRoot);
+
+    try {
+      const url = scopeProjectApiUrl(projectRoot, `${server.origin}/api/prototype-annotation/enable`);
+      const enable = () => fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetPath: 'prototypes/home' }),
+      });
+      const first = await enable();
+      expect(first.status).toBe(200);
+      expect(await first.json()).toMatchObject({ enabled: true, changedIndex: true });
+      const indexPath = path.join(projectRoot, 'src/prototypes/home/index.tsx');
+      const source = fs.readFileSync(indexPath, 'utf8');
+      expect(source).toMatch(/if \(page === "export"\) return <>\s*<article \/>\s*<AnnotationViewer/);
+      expect(source).toMatch(/return <>\s*<main><Nested \/><\/main>\s*<AnnotationViewer/);
+      expect(source.match(/<AnnotationViewer\b/g)).toHaveLength(2);
+      expect(source).toContain('function Nested() { return <span />; }');
+      expect(source).toContain('if (page === "hidden") return null;');
+
+      const second = await enable();
+      expect(await second.json()).toMatchObject({ enabled: true, changedIndex: false });
+      expect(fs.readFileSync(indexPath, 'utf8')).toBe(source);
+    } finally {
+      await server.close();
+    }
+  });
+
   it('creates a standard page directory from valid multi-page metadata', async () => {
     const projectRoot = createTempRoot('axhub-make-prototype-annotation-');
     writePrototypeProject(projectRoot);

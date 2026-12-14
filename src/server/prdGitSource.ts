@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 import { execGit } from './managementApi.git.ts';
-import { isResolvedProjectPathSafe } from './managementApi.projectRegistry.ts';
 
 const sourceExtensions = /\.[cm]?[jt]sx?$/iu;
 const extensions = ['.ts', '.tsx', '.js', '.jsx', '.mts', '.mjs', '.json', '.css', '.scss', '.less', '.svg'];
@@ -62,10 +61,7 @@ function property(node: ts.ObjectLiteralExpression, name: string) {
 
 export async function readReleaseSource(root: string, entry: string, prototypeDir: string, commit: string): Promise<ReleaseSource> {
   const { stdout } = await execGit(['ls-tree', '-rz', '--name-only', commit], root);
-  return readReleaseSourceFromFiles(root, entry, prototypeDir, new Set(stdout.split('\0').filter(Boolean)));
-}
-
-export function readReleaseSourceFromFiles(root: string, entry: string, prototypeDir: string, trackedPaths?: ReadonlySet<string>): ReleaseSource {
+  const trackedPaths = new Set(stdout.split('\0').filter(Boolean));
   const files = new Map<string, string | Buffer>();
   const pages = new Map<string, ReleasePage>();
   const graph = new Map<string, Set<string>>();
@@ -87,13 +83,7 @@ export function readReleaseSourceFromFiles(root: string, entry: string, prototyp
       ...extensions.map((ext) => path.join(base, 'index' + ext))];
     if (clean.startsWith('/') && !clean.startsWith('//')) candidates.push(path.join(root, 'public', clean));
     if (base.endsWith('.js')) candidates.push(base.slice(0, -3) + '.ts', base.slice(0, -3) + '.tsx');
-    return candidates.map(relative).find((file) => {
-      if (!isAllowed(file)) return false;
-      if (trackedPaths) return trackedPaths.has(file);
-      const absolute = path.join(root, file);
-      const stat = fs.lstatSync(absolute, { throwIfNoEntry: false });
-      return stat?.isSymbolicLink() || (stat?.isFile() && isResolvedProjectPathSafe(root, absolute));
-    });
+    return candidates.map(relative).find((file) => isAllowed(file) && trackedPaths.has(file));
   }
   function scan(file: string) {
     if (files.has(file)) return;

@@ -5,9 +5,7 @@ import { PRD_GIT_DIR } from '../common/prdGit.ts';
 import { execGit } from './managementApi.git.ts';
 import { enableAnnotationForCompletedPrototype } from './managementApi.prototypeAnnotation.ts';
 import { isResolvedProjectPathSafe } from './managementApi.projectRegistry.ts';
-import { resolveSourceFileFromMetadata } from './managementApi.resourceLookup.ts';
-import { prdGitPrototypeDir, savePrdGitInitialState } from './prdGitInitialState.ts';
-import { readReleaseDocuments } from './prdGitWorkspace.ts';
+import { prdGitPrototypeDir } from './prdGitWorkspace.ts';
 import { createPrototypePagePrdStore, relocateMarkdownLinks } from './prototypePagePrds.ts';
 import { isPathInside, readPrototypeSidebarTitle, type ProjectMetadata } from './projectCore/index.ts';
 
@@ -56,8 +54,6 @@ export async function duplicatePrototype(projectRoot: string, prototypesDir: str
   const baseTitle = sidebarTitle && sidebarTitle !== sourceId && sidebarTitle !== generatedTitle
     ? sidebarTitle
     : source.title || sourceId;
-  const standardLocation = portablePath(path.relative(projectRoot, prototypesDir)) === 'src/prototypes';
-  const releaseSource = standardLocation ? await import('./prdGitSource.ts') : undefined;
   let id: string;
   let title: string;
   let targetDir: string;
@@ -76,7 +72,6 @@ export async function duplicatePrototype(projectRoot: string, prototypesDir: str
     break;
   }
 
-  let undoInitialState: (() => void) | undefined;
   try {
     fs.cpSync(sourceDir, targetDir, {
       recursive: true,
@@ -121,19 +116,6 @@ export async function duplicatePrototype(projectRoot: string, prototypesDir: str
     } catch (error) {
       console.warn(`[Axhub] 副本 ${id} 无法自动启用 PRD 标注:`, error);
     }
-    if (releaseSource) {
-      const context = { project: { id: metadata.project.id, root: projectRoot }, metadata };
-      const sourceEntry = resolveSourceFileFromMetadata(context, 'prototypes/' + sourceId);
-      const entry = (sourceEntry && rebase(sourceEntry)) || resolveSourceFileFromMetadata(context, targetDir);
-      const { records, documentTitles } = readReleaseDocuments(projectRoot, targetDir);
-      const relativeDir = portablePath(path.relative(projectRoot, targetDir));
-      const snapshot = {
-        records,
-        documentTitles,
-        source: entry ? releaseSource.readReleaseSourceFromFiles(projectRoot, path.relative(projectRoot, entry), relativeDir) : undefined,
-      };
-      undoInitialState = savePrdGitInitialState(projectRoot, id, { kind: 'copy', snapshot });
-    }
     store.saveMetadata({
       ...metadata,
       resources: {
@@ -154,7 +136,6 @@ export async function duplicatePrototype(projectRoot: string, prototypesDir: str
     });
     return annotationEnabled ? { id, title } : { id, title, annotationEnabled: false as const };
   } catch (error) {
-    undoInitialState?.();
     await fs.promises.rm(targetDir, { recursive: true, force: true });
     throw error;
   }

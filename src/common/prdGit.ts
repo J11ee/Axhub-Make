@@ -37,7 +37,15 @@ export interface PrdGitTopic {
   changeIds: string[];
 }
 
+export interface RecordingCommit {
+  hash: string;
+  message: string;
+  record: boolean;
+}
+
 export interface PrdGitRelease extends PrdGitSummary {
+  /** Management history only. Never copied into archive releases. */
+  commits?: RecordingCommit[];
   id: string;
   previousId: string | null;
   historySummary?: string;
@@ -84,6 +92,9 @@ export interface PrdGitLedger {
   schemaVersion: 1;
   prototypeId: string;
   baseline: PagePrdRecords;
+  scopes?: Record<string, RecordingCommit[]>;
+  silentBase?: string;
+  silentHistory?: Array<{ hash: string; at: string }>;
   releases: PrdGitRelease[];
   /** Last successful HTML export, including direct exports. */
   lastPublishedCommitHash?: string;
@@ -102,7 +113,11 @@ export interface PrdGitDraft extends PrdGitHistory {
   commitHash: string;
   previousCommitHash?: string;
   comparisonCommitHash?: string;
-  initialBaseline?: 'empty' | 'copy';
+  initialBaseline?: 'empty';
+  commits?: RecordingCommit[];
+  bases?: RecordingCommit[];
+  canAdvance?: boolean;
+  prototypeId?: string;
   files: string[];
   prototypeChanges?: PrdGitRelease['prototypeChanges'];
   recordId?: string;

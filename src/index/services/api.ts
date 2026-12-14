@@ -146,6 +146,7 @@ export interface GitWorkspaceChangeItem {
     id: string;
     name: string;
     fileCount: number;
+    files?: string[];
 }
 
 export interface GitWorkspaceChangeGroup {
@@ -164,6 +165,18 @@ export interface GitWorkspaceCommitSummary {
     email?: string;
     timestamp: number;
     date: string;
+    record?: boolean;
+    updatedAt?: string;
+    recordingLocked?: boolean;
+    recordingUnknown?: boolean;
+    affectedPrototypeIds?: string[];
+}
+
+export interface GitWorkspaceRecordingDetail {
+    fileChanges?: Array<{ file: string; status: string; category: string }>;
+    projectId: string;
+    commit: GitWorkspaceCommitSummary;
+    changeSummary: { totalFiles: number; groups: GitWorkspaceChangeGroup[] };
 }
 
 export interface GitWorkspaceRemoteComparison {
@@ -227,6 +240,9 @@ export interface GitWorkspaceStatusResponse {
 
 export interface GitWorkspaceActionResponse {
     success: boolean;
+    commitHash?: string;
+    recordingSaved?: boolean;
+    recordingError?: string;
     projectId?: string;
     currentBranch?: string;
     remote?: GitWorkspaceRemoteConfig;
@@ -1552,11 +1568,35 @@ export const apiService = {
         return readApiJsonResponse<GitWorkspaceActionResponse>(response, '初始化本地仓库失败');
     },
 
-    async commitGitWorkspace(message: string, scope: ProjectScope, options: { path?: string } = {}): Promise<GitWorkspaceActionResponse> {
+    async getGitRecordingHistory(options: { path?: string; branch?: string }, scope: ProjectScope): Promise<{ projectId: string; commits: GitWorkspaceCommitSummary[] }> {
+        const query = new URLSearchParams();
+        if (options.path) query.set('path', options.path);
+        if (options.branch) query.set('branch', options.branch);
+        const response = await fetch(withProjectScope(`/api/git/workspace/recording-history?${query}`, scope), { cache: 'no-store' });
+        return readApiJsonResponse(response, '加载提交记录失败');
+    },
+
+    async getGitRecordingDetail(commitHash: string, scope: ProjectScope, options: { path?: string } = {}): Promise<GitWorkspaceRecordingDetail> {
+        const query = new URLSearchParams({ commitHash });
+        if (options.path) query.set('path', options.path);
+        const response = await fetch(withProjectScope(`/api/git/workspace/recording-detail?${query}`, scope), { cache: 'no-store' });
+        return readApiJsonResponse(response, '加载提交详情失败');
+    },
+
+    async setGitRecording(commitHash: string, record: boolean, scope: ProjectScope, options: { path?: string } = {}): Promise<GitWorkspaceRecordingDetail> {
+        const response = await fetch(withProjectScope('/api/git/workspace/recording', scope), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ commitHash, record, path: options.path }),
+        });
+        return readApiJsonResponse(response, '保存提交记录属性失败');
+    },
+
+    async commitGitWorkspace(message: string, scope: ProjectScope, options: { path?: string; record?: boolean; committedHash?: string } = {}): Promise<GitWorkspaceActionResponse> {
         const response = await fetch(withProjectScope('/api/git/workspace/commit', scope), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ message, ...(options.path ? { path: options.path } : {}) }),
+            body: JSON.stringify({ message, path: options.path, record: options.record, committedHash: options.committedHash }),
         });
         return readApiJsonResponse<GitWorkspaceActionResponse>(response, '提交版本失败');
     },

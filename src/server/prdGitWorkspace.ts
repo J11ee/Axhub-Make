@@ -4,7 +4,12 @@ import path from 'node:path';
 import { resolveAnnotationMarkdownPath } from '../../client/vite-plugins/annotationSourceMarkdown.ts';
 import { FREE_PRD_PREFIX } from '../common/prdGit.ts';
 import { execGit } from './managementApi.git.ts';
+import { getProjectExportsDir } from './projectCore/paths.ts';
 import { createPrototypePagePrdStore } from './prototypePagePrds.ts';
+
+export function prdGitPrototypeDir(projectRoot: string, prototypeId: string): string {
+  return path.join(getProjectExportsDir(projectRoot), 'prd-git', prototypeId);
+}
 
 export class PrdGitError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
@@ -27,7 +32,7 @@ export async function requireCleanReleaseHead(root: string, relativePrototype: s
   const { stdout } = await execGit([
     '--literal-pathspecs', 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--', relativePrototype, ...relatedPaths,
   ], root);
-  if (stdout) throw new PrdGitError('当前原型有未提交的变更（含关联的共享文件或 PRD），请在 Make 版本面板保存对应变更后重新读取差异。', 409);
+  if (stdout) throw new PrdGitError('当前原型有未提交的变更（含关联的 PRD），请在 Make 版本面板保存对应变更后重新读取差异。', 409);
   if (expected && head !== expected) throw new PrdGitError('当前 Git 提交已变更，请重新读取差异。', 409);
   return head;
 }
@@ -57,8 +62,19 @@ export async function withReleaseWorktree<T>(root: string, commit: string, opera
     return await operation(checkout);
   } finally {
     if (linked) fs.unlinkSync(modules);
-    if (added) await execGit(['worktree', 'remove', '--force', checkout], root);
-    fs.rmSync(temp, { recursive: true, force: true });
+    if (added) {
+      try {
+        await execGit(['worktree', 'remove', '--force', checkout], root);
+      } catch (error) {
+        // Git can unregister a worktree before Windows releases its directory handle.
+        if (process.platform !== 'win32' || !String(error).includes('failed to delete')) throw error;
+        const list = await execGit(['worktree', 'list', '--porcelain', '-z'], root);
+        if (list.stdout.split('\0').includes('worktree ' + checkout.split(path.sep).join('/'))) {
+          await execGit(['worktree', 'remove', '--force', checkout], root);
+        }
+      }
+    }
+    await fs.promises.rm(temp, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 

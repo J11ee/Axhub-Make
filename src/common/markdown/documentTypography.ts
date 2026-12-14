@@ -9,6 +9,8 @@ export const documentInsets = {
 } as const;
 
 export function documentTypography(scope: string): string {
+  // The page PRD template saves this 15/85 preset as editor column widths on an 800px basis.
+  const listOverviewTable = `${scope} table:has(> thead > tr > th:first-child > [data-axhub-table-cell="120"]):has(> thead > tr > th:nth-child(2):last-child > [data-axhub-table-cell="680"])`;
   return `
   ${scope} {
     font: 400 16px/1.6 system-ui, "Microsoft YaHei", sans-serif;
@@ -60,6 +62,15 @@ export function documentTypography(scope: string): string {
   }
   ${scope} blockquote::before { content: none; }
   ${scope} blockquote:first-child { margin-top: 0; }
+  ${scope} table { width: 100%; }
+  ${scope} > :is(h2[id$="二-业务说明"], h2[id$="三-页面说明"]) ~ table:not(h2[id$="四-交互反馈"] ~ table) > thead > tr > th:first-child {
+    width: 15%;
+  }
+  ${listOverviewTable} { table-layout: fixed; }
+  ${listOverviewTable} > thead > tr > th:first-child {
+    box-sizing: border-box;
+    width: 15%;
+  }
   ${scope} :is(th, td) {
     padding: .75em;
     border: 1px solid #e5e5e7;
